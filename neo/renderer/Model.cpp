@@ -287,7 +287,16 @@ void idRenderModelStatic::InitFromFile( const char *fileName ) {
 
 	name.ExtractFileExtension( extension );
 
-	if ( extension.Icmp( "ase" ) == 0 ) {
+	idStr binaryName = "generated/modelb/" + name;
+	binaryName.SetFileExtension( "modelb" );
+
+	if ( LoadModelB( binaryName ) ) {
+		loaded		= true;
+		reloadable	= true;
+	} else if ( extension.Icmp( "modelb" ) == 0 ) {
+		loaded		= LoadModelB( name );
+		reloadable	= true;
+	} else if ( extension.Icmp( "ase" ) == 0 ) {
 		loaded		= LoadASE( name );
 		reloadable	= true;
 	} else if ( extension.Icmp( "lwo" ) == 0 ) {
@@ -580,6 +589,70 @@ Extends the bounds of deformed surfaces so they don't cull incorrectly at screen
 
 ================
 */
+void idRenderModelStatic::FinishSurfacesRaw() {
+	purged = false;
+	bounds.Clear();
+	for ( int i = 0; i < surfaces.Num(); i++ ) {
+		srfTriangles_t *tri = surfaces[i].geometry;
+		if ( !tri ) {
+			continue;
+		}
+		if ( tri->bounds.IsCleared() ) {
+			R_BoundTriSurf( tri );
+		}
+		tri->tangentsCalculated = true;
+		tri->facePlanesCalculated = true;
+		bounds.AddBounds( tri->bounds );
+	}
+	if ( bounds.IsCleared() ) {
+		bounds.Zero();
+	}
+}
+
+static bool R_TriSurfHasBackSides( const srfTriangles_t *tri ) {
+	const int numTris = tri->numIndexes / 3;
+	if ( numTris < 2 || !tri->verts ) {
+		return false;
+	}
+	idList<int> position;
+	position.SetNum( tri->numVerts );
+	idHashIndex vertHash( 1024, tri->numVerts );
+	for ( int i = 0; i < tri->numVerts; i++ ) {
+		const idVec3 &v = tri->verts[i].xyz;
+		const int key = idMath::FtoiFast( v.x * 8.0f ) * 73856093 ^ idMath::FtoiFast( v.y * 8.0f ) * 19349663 ^ idMath::FtoiFast( v.z * 8.0f ) * 83492791;
+		int j;
+		for ( j = vertHash.First( key ); j != -1; j = vertHash.Next( j ) ) {
+			if ( tri->verts[j].xyz == v ) {
+				break;
+			}
+		}
+		position[i] = ( j == -1 ) ? i : position[j];
+		vertHash.Add( key, i );
+	}
+	idList<int> corners;
+	corners.SetNum( numTris * 3 );
+	idHashIndex triHash( 1024, numTris );
+	for ( int t = 0; t < numTris; t++ ) {
+		int c[3] = { position[ tri->indexes[t * 3 + 0] ], position[ tri->indexes[t * 3 + 1] ], position[ tri->indexes[t * 3 + 2] ] };
+		const int r = ( c[0] <= c[1] && c[0] <= c[2] ) ? 0 : ( c[1] <= c[2] ? 1 : 2 );
+		corners[t * 3 + 0] = c[r];
+		corners[t * 3 + 1] = c[( r + 1 ) % 3];
+		corners[t * 3 + 2] = c[( r + 2 ) % 3];
+		triHash.Add( corners[t * 3] * 7 + corners[t * 3 + 1] * 13 + corners[t * 3 + 2] * 31, t );
+	}
+	int numTwins = 0;
+	for ( int t = 0; t < numTris; t++ ) {
+		const int a = corners[t * 3], b = corners[t * 3 + 2], c = corners[t * 3 + 1];
+		for ( int u = triHash.First( a * 7 + b * 13 + c * 31 ); u != -1; u = triHash.Next( u ) ) {
+			if ( corners[u * 3] == a && corners[u * 3 + 1] == b && corners[u * 3 + 2] == c ) {
+				numTwins++;
+				break;
+			}
+		}
+	}
+	return numTwins * 10 >= numTris * 9;
+}
+
 void idRenderModelStatic::FinishSurfaces() {
 	int			i;
 	int			totalVerts, totalIndexes;
@@ -636,7 +709,7 @@ void idRenderModelStatic::FinishSurfaces() {
 	for ( i = 0 ; i < numOriginalSurfaces ; i++ ) {
 		const modelSurface_t	*surf = &surfaces[i];
 
-		if ( surf->shader->ShouldCreateBackSides() ) {
+		if ( surf->shader->ShouldCreateBackSides() && !R_TriSurfHasBackSides( surf->geometry ) ) {
 			srfTriangles_t *newTri;
 
 			newTri = R_CopyStaticTriSurf( surf->geometry );
@@ -1872,6 +1945,99 @@ bool idRenderModelStatic::ConvertMAToModelSurfaces (const struct maModel_s *ma )
 		}
 	}
 
+	return true;
+}
+
+bool idRenderModelStatic::LoadModelB( const char *fileName ) {
+	byte *buffer;
+	int length = fileSystem->ReadFile( fileName, (void **)&buffer, &timeStamp );
+	if ( length <= 0 ) {
+		return false;
+	}
+
+	const byte *p = buffer;
+	const byte *end = buffer + length;
+	bool ok = true;
+
+#define MB_NEED( n ) if ( p + ( n ) > end ) { ok = false; break; }
+
+	int version, numSurfaces;
+	do {
+		MB_NEED( 4 + 24 + 4 );
+		memcpy( &version, p, 4 );
+		p += 4 + 24;
+		memcpy( &numSurfaces, p, 4 );
+		p += 4;
+		version = LittleInt( version );
+		numSurfaces = LittleInt( numSurfaces );
+		if ( version != 1 || numSurfaces < 0 ) {
+			ok = false;
+			break;
+		}
+		for ( int i = 0; i < numSurfaces; i++ ) {
+			int numVerts, numIndexes, nameLength;
+			MB_NEED( 24 + 12 );
+			p += 24;
+			memcpy( &numVerts, p, 4 );
+			memcpy( &numIndexes, p + 4, 4 );
+			memcpy( &nameLength, p + 8, 4 );
+			p += 12;
+			numVerts = LittleInt( numVerts );
+			numIndexes = LittleInt( numIndexes );
+			nameLength = LittleInt( nameLength );
+			if ( numVerts < 0 || numIndexes < 0 || nameLength < 0 ) {
+				ok = false;
+				break;
+			}
+			MB_NEED( nameLength );
+			idStr materialName;
+			materialName.Append( (const char *)p, nameLength );
+			p += nameLength;
+
+			const int vertSize = 12 + 8 + 12 + 16 + 4;
+			MB_NEED( numVerts * vertSize + numIndexes * 2 );
+
+			srfTriangles_t *tri = R_AllocStaticTriSurf();
+			tri->numVerts = numVerts;
+			tri->numIndexes = numIndexes;
+			R_AllocStaticTriSurfVerts( tri, numVerts );
+			R_AllocStaticTriSurfIndexes( tri, numIndexes );
+			for ( int j = 0; j < numVerts; j++ ) {
+				float f[12];
+				memcpy( f, p, 48 );
+				idDrawVert &v = tri->verts[j];
+				v.Clear();
+				v.xyz.Set( LittleFloat( f[0] ), LittleFloat( f[1] ), LittleFloat( f[2] ) );
+				v.st.Set( LittleFloat( f[3] ), LittleFloat( f[4] ) );
+				v.normal.Set( LittleFloat( f[5] ), LittleFloat( f[6] ), LittleFloat( f[7] ) );
+				memcpy( v.color, p + 48, 4 );
+				p += vertSize;
+			}
+			for ( int j = 0; j < numIndexes; j++ ) {
+				unsigned short index = p[0] | ( p[1] << 8 );
+				tri->indexes[j] = index < numVerts ? index : 0;
+				p += 2;
+			}
+
+			modelSurface_t surf;
+			surf.id = i;
+			surf.shader = declManager->FindMaterial( materialName );
+			surf.geometry = tri;
+			AddSurface( surf );
+		}
+	} while ( 0 );
+
+#undef MB_NEED
+
+	fileSystem->FreeFile( buffer );
+
+	if ( !ok ) {
+		for ( int i = 0; i < surfaces.Num(); i++ ) {
+			R_FreeStaticTriSurf( surfaces[i].geometry );
+		}
+		surfaces.Clear();
+		return false;
+	}
 	return true;
 }
 

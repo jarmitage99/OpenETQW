@@ -365,13 +365,55 @@ void idCollisionModelManagerLocal::FreeTree_r( cm_model_t *model, cm_node_t *hea
 idCollisionModelManagerLocal::FreeModel
 ================
 */
+static void CM_CollectPrimitives_r( cm_node_t *node, int mark, idList<cm_polygon_t *> &polygons, idList<cm_brush_t *> &brushes, bool clear ) {
+	while ( node ) {
+		for ( cm_polygonRef_t *pref = node->polygons; pref; pref = pref->next ) {
+			if ( !pref->p ) {
+				continue;
+			}
+			if ( clear ) {
+				pref->p = NULL;
+			} else if ( pref->p->checkcount != mark ) {
+				pref->p->checkcount = mark;
+				polygons.Append( pref->p );
+			}
+		}
+		for ( cm_brushRef_t *bref = node->brushes; bref; bref = bref->next ) {
+			if ( !bref->b ) {
+				continue;
+			}
+			if ( clear ) {
+				bref->b = NULL;
+			} else if ( bref->b->checkcount != mark ) {
+				bref->b->checkcount = mark;
+				brushes.Append( bref->b );
+			}
+		}
+		if ( node->planeType == -1 ) {
+			break;
+		}
+		CM_CollectPrimitives_r( node->children[1], mark, polygons, brushes, clear );
+		node = node->children[0];
+	}
+}
+
 void idCollisionModelManagerLocal::FreeModel( cm_model_t *model ) {
 	cm_polygonRefBlock_t *polygonRefBlock, *nextPolygonRefBlock;
 	cm_brushRefBlock_t *brushRefBlock, *nextBrushRefBlock;
 	cm_nodeBlock_t *nodeBlock, *nextNodeBlock;
 
-	// free the tree structure
 	if ( model->node ) {
+		idList<cm_polygon_t *> polygons;
+		idList<cm_brush_t *> brushes;
+		const int mark = ++checkCount;
+		CM_CollectPrimitives_r( model->node, mark, polygons, brushes, false );
+		CM_CollectPrimitives_r( model->node, mark, polygons, brushes, true );
+		for ( int i = 0; i < polygons.Num(); i++ ) {
+			FreePolygon( model, polygons[i] );
+		}
+		for ( int i = 0; i < brushes.Num(); i++ ) {
+			FreeBrush( model, brushes[i] );
+		}
 		FreeTree_r( model, model->node, model->node );
 	}
 	// free blocks with polygon references
@@ -672,6 +714,8 @@ cm_polygon_t *idCollisionModelManagerLocal::AllocPolygon( cm_model_t *model, int
 	} else {
 		poly = (cm_polygon_t *) Mem_Alloc( size );
 	}
+	poly->texAxis[0] = poly->texAxis[1] = poly->texAxis[2] = poly->texAxis[3] = 0.0f;
+	poly->texOffset[0] = poly->texOffset[1] = 0;
 	return poly;
 }
 
@@ -855,6 +899,7 @@ cmHandle_t idCollisionModelManagerLocal::SetupTrmModel( const idTraceModel &trm,
 			trmBrushes[0]->b->planes[i] = trmPolygons[i]->p->plane;
 		}
 		trmBrushes[0]->b->bounds = trm.bounds;
+		trmBrushes[0]->b->material = material;
 		// link brush at node
 		trmBrushes[0]->next = model->node->brushes;
 		model->node->brushes = trmBrushes[0];
@@ -1309,6 +1354,9 @@ cm_polygon_t *idCollisionModelManagerLocal::TryMergePolygons( cm_model_t *model,
 	bool keep1, keep2;
 
 	if ( p1->material != p2->material ) {
+		return NULL;
+	}
+	if ( memcmp( p1->texAxis, p2->texAxis, sizeof( p1->texAxis ) ) || memcmp( p1->texOffset, p2->texOffset, sizeof( p1->texOffset ) ) ) {
 		return NULL;
 	}
 	if ( idMath::Fabs( p1->plane.Dist() - p2->plane.Dist() ) > NORMAL_EPSILON ) {
@@ -2569,6 +2617,7 @@ void idCollisionModelManagerLocal::CreatePolygon( cm_model_t *model, idFixedWind
 	p->checkcount = 0;
 	p->plane = plane;
 	p->bounds = bounds;
+	CM_SetPolygonTexture( p, *w );
 	for ( i = 0; i < numPolyEdges; i++ ) {
 		edgeNum = polyEdges[i];
 		p->edges[i] = edgeNum;
@@ -2649,10 +2698,10 @@ void idCollisionModelManagerLocal::CreatePatchPolygons( cm_model_t *model, idSur
 				// if we can turn it into a quad
 				if ( idMath::Fabs(dot) < 0.1f ) {
 					w.Clear();
-					w += mesh[v1].xyz;
-					w += mesh[v2].xyz;
-					w += mesh[v3].xyz;
-					w += mesh[v4].xyz;
+					w += idVec5( mesh[v1].xyz, mesh[v1].st );
+					w += idVec5( mesh[v2].xyz, mesh[v2].st );
+					w += idVec5( mesh[v3].xyz, mesh[v3].st );
+					w += idVec5( mesh[v4].xyz, mesh[v4].st );
 
 					PolygonFromWinding( model, &w, plane, material, -primitiveNum );
 					continue;
@@ -2660,9 +2709,9 @@ void idCollisionModelManagerLocal::CreatePatchPolygons( cm_model_t *model, idSur
 				else {
 					// create one of the triangles
 					w.Clear();
-					w += mesh[v1].xyz;
-					w += mesh[v2].xyz;
-					w += mesh[v3].xyz;
+					w += idVec5( mesh[v1].xyz, mesh[v1].st );
+					w += idVec5( mesh[v2].xyz, mesh[v2].st );
+					w += idVec5( mesh[v3].xyz, mesh[v3].st );
 
 					PolygonFromWinding( model, &w, plane, material, -primitiveNum );
 				}
@@ -2675,9 +2724,9 @@ void idCollisionModelManagerLocal::CreatePatchPolygons( cm_model_t *model, idSur
 				plane.FitThroughPoint( mesh[v1].xyz );
 
 				w.Clear();
-				w += mesh[v1].xyz;
-				w += mesh[v3].xyz;
-				w += mesh[v4].xyz;
+				w += idVec5( mesh[v1].xyz, mesh[v1].st );
+				w += idVec5( mesh[v3].xyz, mesh[v3].st );
+				w += idVec5( mesh[v4].xyz, mesh[v4].st );
 
 				PolygonFromWinding( model, &w, plane, material, -primitiveNum );
 			}
@@ -2779,6 +2828,12 @@ void idCollisionModelManagerLocal::ConvertBrushSides( cm_model_t *model, const i
 		}
 
 		if ( w.GetNumPoints() ) {
+			idVec4 texVec[2];
+			mapSide->GetTextureVectors( texVec );
+			for ( j = 0; j < w.GetNumPoints(); j++ ) {
+				w[j].s = texVec[0].ToVec3() * w[j].ToVec3() + texVec[0][3];
+				w[j].t = texVec[1].ToVec3() * w[j].ToVec3() + texVec[1][3];
+			}
 			PolygonFromWinding( model, &w, planes[i], material, primitiveNum );
 		}
 	}
@@ -3398,7 +3453,7 @@ void idCollisionModelManagerLocal::BuildModels( const idMapFile *mapFile ) {
 	idTimer timer;
 	timer.Start();
 
-	if ( !LoadCollisionModelFile( mapFile->GetName(), mapFile->GetGeometryCRC() ) ) {
+	if ( !LoadCollisionModelFileBinary( mapFile->GetName() ) && !LoadCollisionModelFile( mapFile->GetName(), mapFile->GetGeometryCRC() ) ) {
 
 		if ( !mapFile->GetNumEntities() ) {
 			return;
@@ -3638,6 +3693,12 @@ cmHandle_t idCollisionModelManagerLocal::LoadModel( const char *modelName, const
 		} else {
 			common->Warning( "idCollisionModelManagerLocal::LoadModel: collision file for '%s' contains different model", modelName );
 		}
+	}
+
+	models[numModels] = LoadModelFileBinary( modelName );
+	if ( models[numModels] != NULL ) {
+		numModels++;
+		return ( numModels - 1 );
 	}
 
 	// if only precaching .cm files do not waste memory converting render models

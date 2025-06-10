@@ -284,14 +284,18 @@ bool idFrustum::CullSphere( const idSphere &sphere ) const {
 
 	// test left/right planes
 	d = dFar * idMath::Fabs( center.y ) - dLeft * center.x;
-	if ( ( d * d ) > rs * ( sFar + dLeft * dLeft ) ) {
-		return true;
+	if ( d > 0.0f ) {
+		if ( ( d * d ) > rs * ( sFar + dLeft * dLeft ) ) {
+			return true;
+		}
 	}
 
 	// test up/down planes
 	d = dFar * idMath::Fabs( center.z ) - dUp * center.x;
-	if ( ( d * d ) > rs * ( sFar + dUp * dUp ) ) {
-		return true;
+	if ( d > 0.0f ) {
+		if ( ( d * d ) > rs * ( sFar + dUp * dUp ) ) {
+			return true;
+		}
 	}
 
 	return false;

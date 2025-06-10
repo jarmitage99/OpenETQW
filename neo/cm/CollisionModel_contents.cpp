@@ -102,6 +102,7 @@ bool idCollisionModelManagerLocal::TestTrmVertsInBrush( cm_traceWork_t *tw, cm_b
 			tw->trace.c.dist = b->planes[bestPlane].Dist();
 			tw->trace.c.contents = b->contents;
 			tw->trace.c.material = b->material;
+			tw->trace.c.polygon = NULL;
 			tw->trace.c.point = *p;
 			tw->trace.c.modelFeature = 0;
 			tw->trace.c.trmFeature = j;
@@ -226,6 +227,7 @@ bool idCollisionModelManagerLocal::TestTrmInPolygon( cm_traceWork_t *tw, cm_poly
 					tw->trace.c.dist = -tw->polys[bestPlane].plane.Dist();
 					tw->trace.c.contents = p->contents;
 					tw->trace.c.material = p->material;
+					tw->trace.c.polygon = p;
 					tw->trace.c.point = v->p;
 					tw->trace.c.modelFeature = edge->vertexNum[j];
 					tw->trace.c.trmFeature = 0;
@@ -300,6 +302,7 @@ bool idCollisionModelManagerLocal::TestTrmInPolygon( cm_traceWork_t *tw, cm_poly
 			tw->trace.c.dist = p->plane.Dist();
 			tw->trace.c.contents = p->contents;
 			tw->trace.c.material = p->material;
+			tw->trace.c.polygon = p;
 			tw->trace.c.point = tw->vertices[tw->edges[i].vertexNum[ !flip ]].p;
 			tw->trace.c.modelFeature = *reinterpret_cast<int *>(&p);
 			tw->trace.c.trmFeature = i;
@@ -377,6 +380,7 @@ bool idCollisionModelManagerLocal::TestTrmInPolygon( cm_traceWork_t *tw, cm_poly
 				tw->trace.c.dist = -tw->polys[j].plane.Dist();
 				tw->trace.c.contents = p->contents;
 				tw->trace.c.material = p->material;
+				tw->trace.c.polygon = p;
 				tw->trace.c.point = tw->model->vertices[edge->vertexNum[ !flip ]].p;
 				tw->trace.c.modelFeature = edgeNum;
 				tw->trace.c.trmFeature = j;
@@ -422,31 +426,32 @@ int idCollisionModelManagerLocal::PointContents( const idVec3 p, cmHandle_t mode
 	cm_brush_t *b;
 	idPlane *plane;
 
-	node = idCollisionModelManagerLocal::PointNode( p, idCollisionModelManagerLocal::models[model] );
-	for ( bref = node->brushes; bref; bref = bref->next ) {
-		b = bref->b;
-		// test if the point is within the brush bounds
-		for ( i = 0; i < 3; i++ ) {
-			if ( p[i] < b->bounds[0][i] ) {
-				break;
+	for ( node = idCollisionModelManagerLocal::PointNode( p, idCollisionModelManagerLocal::models[model] ); node; node = node->parent ) {
+		for ( bref = node->brushes; bref; bref = bref->next ) {
+			b = bref->b;
+			// test if the point is within the brush bounds
+			for ( i = 0; i < 3; i++ ) {
+				if ( p[i] < b->bounds[0][i] ) {
+					break;
+				}
+				if ( p[i] > b->bounds[1][i] ) {
+					break;
+				}
 			}
-			if ( p[i] > b->bounds[1][i] ) {
-				break;
+			if ( i < 3 ) {
+				continue;
 			}
-		}
-		if ( i < 3 ) {
-			continue;
-		}
-		// test if the point is inside the brush
-		plane = b->planes;
-		for ( i = 0; i < b->numPlanes; i++, plane++ ) {
-			d = plane->Distance( p );
-			if ( d >= 0 ) {
-				break;
+			// test if the point is inside the brush
+			plane = b->planes;
+			for ( i = 0; i < b->numPlanes; i++, plane++ ) {
+				d = plane->Distance( p );
+				if ( d >= 0 ) {
+					break;
+				}
 			}
-		}
-		if ( i >= b->numPlanes ) {
-			return b->contents;
+			if ( i >= b->numPlanes ) {
+				return b->contents;
+			}
 		}
 	}
 	return 0;
@@ -469,6 +474,15 @@ int	idCollisionModelManagerLocal::TransformedPointContents( const idVec3 &p, cmH
 }
 
 
+static idCVar cm_skipCompoundBlocks( "cm_skipCompoundBlocks", "1", CVAR_SYSTEM | CVAR_BOOL, "skip the blocks of the ETQW compound world outside the bounds of a collision query" );
+
+bool idCollisionModelManagerLocal::CompoundBlockMissed( cmHandle_t block, const idBounds &query, const idVec3 &modelOrigin, const idMat3 &modelAxis ) const {
+	if ( !cm_skipCompoundBlocks.GetBool() || modelOrigin != vec3_origin || modelAxis.IsRotated() ) {
+		return false;
+	}
+	return !models[block]->bounds.IntersectsBounds( query.Expand( CM_COMPOUND_QUERY_MARGIN ) );
+}
+
 /*
 ==================
 idCollisionModelManagerLocal::ContentsTrm
@@ -482,6 +496,33 @@ int idCollisionModelManagerLocal::ContentsTrm( trace_t *results, const idVec3 &s
 	idMat3 invModelAxis, tmpAxis;
 	idVec3 dir;
 	ALIGN16( cm_traceWork_t tw );
+
+	if ( IsCompoundModel( model ) ) {
+		const idList<int> &subModels = models[model]->subModels;
+		int contents = 0;
+		trace_t sub;
+		memset( results, 0, sizeof( *results ) );
+		results->fraction = 1.0f;
+		results->endpos = start;
+		results->endAxis = trmAxis;
+		idBounds query( start );
+		if ( trm ) {
+			query.FromTransformedBounds( trm->bounds, start, trmAxis );
+		}
+		for ( i = 0; i < subModels.Num(); i++ ) {
+			if ( CompoundBlockMissed( subModels[i], query, modelOrigin, modelAxis ) ) {
+				continue;
+			}
+			memset( &sub, 0, sizeof( sub ) );
+			int c = ContentsTrm( &sub, start, trm, trmAxis, contentMask, subModels[i], modelOrigin, modelAxis );
+			if ( c && !contents ) {
+				*results = sub;
+			}
+			contents |= c;
+		}
+		results->c.contents = contents;
+		return contents;
+	}
 
 	// fast point case
 	if ( !trm || ( trm->bounds[1][0] - trm->bounds[0][0] <= 0.0f &&
@@ -501,6 +542,7 @@ int idCollisionModelManagerLocal::ContentsTrm( trace_t *results, const idVec3 &s
 	tw.trace.fraction = 1.0f;
 	tw.trace.c.contents = 0;
 	tw.trace.c.type = CONTACT_NONE;
+	tw.trace.c.polygon = NULL;
 	tw.contents = contentMask;
 	tw.isConvex = true;
 	tw.rotation = false;

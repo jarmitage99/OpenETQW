@@ -326,6 +326,14 @@ static void R_WhiteImage( idImage *image ) {
 		TF_DEFAULT, false, TR_REPEAT, TD_DEFAULT );
 }
 
+static void R_GrayImage( idImage *image ) {
+	byte	data[DEFAULT_SIZE][DEFAULT_SIZE][4];
+
+	memset( data, 128, sizeof( data ) );
+	image->GenerateImage( (byte *)data, DEFAULT_SIZE, DEFAULT_SIZE,
+		TF_DEFAULT, false, TR_REPEAT, TD_DEFAULT );
+}
+
 static void R_BlackImage( idImage *image ) {
 	byte	data[DEFAULT_SIZE][DEFAULT_SIZE][4];
 
@@ -335,6 +343,14 @@ static void R_BlackImage( idImage *image ) {
 		TF_DEFAULT, false, TR_REPEAT, TD_DEFAULT );
 }
 
+
+static void R_GlyphCacheImage( idImage *image ) {
+	byte	data[DEFAULT_SIZE][DEFAULT_SIZE][4];
+
+	memset( data, 0, sizeof( data ) );
+	image->GenerateImage( (byte *)data, DEFAULT_SIZE, DEFAULT_SIZE,
+		TF_NEAREST, false, TR_CLAMP, TD_HIGH_QUALITY );
+}
 
 // the size determines how far away from the edge the blocks start fading
 static const int BORDER_CLAMP_SIZE = 32;
@@ -450,9 +466,53 @@ static void R_FlatNormalImage( idImage *image ) {
 		TF_DEFAULT, true, TR_REPEAT, TD_HIGH_QUALITY );
 }
 
+static void R_AmbientCubeImage( idImage *image ) {
+	const int size = 32;
+	static byte faces[6][size][size][4];
+	const byte *pics[6];
+
+	for ( int f = 0; f < 6; f++ ) {
+		for ( int y = 0; y < size; y++ ) {
+			for ( int x = 0; x < size; x++ ) {
+				float s = 2.0f * ( x + 0.5f ) / size - 1.0f;
+				float t = 2.0f * ( y + 0.5f ) / size - 1.0f;
+				idVec3 dir;
+				switch( f ) {
+					case 0: dir.Set( 1.0f, -t, -s ); break;
+					case 1: dir.Set( -1.0f, -t, s ); break;
+					case 2: dir.Set( s, 1.0f, t ); break;
+					case 3: dir.Set( s, -1.0f, -t ); break;
+					case 4: dir.Set( s, -t, 1.0f ); break;
+					default: dir.Set( -s, -t, -1.0f ); break;
+				}
+				dir.Normalize();
+				idVec3 color = tr.ambientCubeFill;
+				for ( int i = 0; i < tr.ambientCubeDirs.Num(); i++ ) {
+					float d = dir * tr.ambientCubeDirs[i];
+					if ( d > 0.0f ) {
+						color += tr.ambientCubeColors[i] * d;
+					}
+				}
+				color /= tr.ambientCubeScale;
+				for ( int c = 0; c < 3; c++ ) {
+					faces[f][y][x][c] = idMath::ClampInt( 0, 255, idMath::FtoiFast( color[c] * 255.0f ) );
+				}
+				faces[f][y][x][3] = 255;
+			}
+		}
+		pics[f] = faces[f][0][0];
+	}
+	image->GenerateCubeImage( pics, size, TF_LINEAR, false, TD_HIGH_QUALITY );
+}
+
 static void R_AmbientNormalImage( idImage *image ) {
 	byte	data[DEFAULT_SIZE][DEFAULT_SIZE][4];
 	int		i;
+
+	if ( tr.ambientCubeDirs.Num() ) {
+		R_AmbientCubeImage( image );
+		return;
+	}
 
 	int red = ( globalImages->image_useNormalCompression.GetInteger() == 1 ) ? 0 : 3;
 	int alpha = ( red == 0 ) ? 3 : 0;
@@ -1084,6 +1144,8 @@ reloadImages <all>
 ===============
 */
 void R_ReloadImages_f( const idCmdArgs &args ) {
+	R_SMP_TakeContext();
+
 	int		i;
 	idImage	*image;
 	bool	all;
@@ -1986,7 +2048,12 @@ void idImageManager::Init() {
 	// create built in images
 	defaultImage = ImageFromFunction( "_default", R_DefaultImage );
 	whiteImage = ImageFromFunction( "_white", R_WhiteImage );
+	grayImage = ImageFromFunction( "_gray", R_GrayImage );
+	R_ETQW_InitDitherImage();
 	blackImage = ImageFromFunction( "_black", R_BlackImage );
+	ImageFromFunction( "_etqwGlyphCacheImage", R_GlyphCacheImage );
+	ImageFromFunction( "_postProcessBuffer_0", R_BlackImage );
+	ImageFromFunction( "_postProcessBuffer_1", R_BlackImage );
 	borderClampImage = ImageFromFunction( "_borderClamp", R_BorderClampImage );
 	flatNormalMap = ImageFromFunction( "_flat", R_FlatNormalImage );
 	ambientNormalMap = ImageFromFunction( "_ambient", R_AmbientNormalImage );

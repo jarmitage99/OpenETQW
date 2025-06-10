@@ -90,6 +90,8 @@ public:
 								// Returns the next decal in the chain.
 	idRenderModelDecal *		Next( void ) const { return nextDecal; }
 
+	void						AppendTriangles( idList<idDrawVert> &outVerts, idList<int> &outIndexes, const idVec3 &origin, const idMat3 &axis ) const;
+
 	void						ReadFromDemoFile( class idDemoFile *f );
 	void						WriteToDemoFile( class idDemoFile *f ) const;
 

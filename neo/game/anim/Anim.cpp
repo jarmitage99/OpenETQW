@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "idlib/geometry/JointTransform.h"
 #include "idlib/math/Quat.h"
 
+#include "framework/FileSystem.h"
 #include "Game_local.h"
 
 #include "anim/Anim.h"
@@ -158,12 +159,178 @@ size_t idMD5Anim::Allocated( void ) const {
 idMD5Anim::LoadAnim
 ====================
 */
+bool idMD5Anim::LoadAnimBinary( const char *filename ) {
+	byte *buffer;
+	int length = fileSystem->ReadFile( filename, (void **)&buffer );
+	if ( length <= 0 ) {
+		return false;
+	}
+
+	const byte *p = buffer;
+	const byte *end = buffer + length;
+	bool ok = true;
+
+#define ANIMB_NEED( n )		if ( p + ( n ) > end ) { ok = false; break; }
+#define ANIMB_INT( v )		ANIMB_NEED( 4 ) memcpy( &v, p, 4 ); v = LittleInt( v ); p += 4;
+#define ANIMB_SHORT( v )	ANIMB_NEED( 2 ) { short _s; memcpy( &_s, p, 2 ); v = LittleShort( _s ); } p += 2;
+
+	Free();
+	name = filename;
+
+	const float quatScale = 1.0f / 32767.0f;
+	const float offsetScale = 256.0f / 32767.0f;
+
+	do {
+		int ident, version, num;
+		ANIMB_INT( ident )
+		ANIMB_INT( version )
+		if ( ident != ( ( 'A' << 24 ) + ( 'N' << 16 ) + ( 'M' << 8 ) + 'B' ) || version != 1 ) {
+			ok = false;
+			break;
+		}
+		ANIMB_INT( numFrames )
+		ANIMB_INT( frameRate )
+		ANIMB_INT( animLength )
+		ANIMB_INT( numJoints )
+		ANIMB_INT( numAnimatedComponents )
+
+		ANIMB_INT( num )
+		if ( num < 0 ) {
+			ok = false;
+			break;
+		}
+		bounds.SetGranularity( 1 );
+		bounds.SetNum( num );
+		for ( int i = 0; i < num && ok; i++ ) {
+			for ( int j = 0; j < 6; j++ ) {
+				short v;
+				ANIMB_SHORT( v )
+				bounds[i][j/3][j%3] = v;
+			}
+		}
+
+		ANIMB_INT( num )
+		if ( num < 0 ) {
+			ok = false;
+			break;
+		}
+		jointInfo.SetGranularity( 1 );
+		jointInfo.SetNum( num );
+		for ( int i = 0; i < num && ok; i++ ) {
+			int len;
+			ANIMB_INT( len )
+			ANIMB_NEED( len )
+			idStr jointName;
+			jointName.Append( (const char *)p, len );
+			p += len;
+			jointInfo[i].nameIndex = animationLib.JointIndex( jointName );
+			short v;
+			ANIMB_SHORT( v )
+			jointInfo[i].parentNum = v;
+			ANIMB_SHORT( v )
+			jointInfo[i].animBits = v;
+			ANIMB_SHORT( v )
+			jointInfo[i].firstComponent = v;
+		}
+
+		ANIMB_INT( num )
+		if ( num < 0 ) {
+			ok = false;
+			break;
+		}
+		baseFrame.SetGranularity( 1 );
+		baseFrame.SetNum( num );
+		for ( int i = 0; i < num && ok; i++ ) {
+			short q[3], t[3];
+			for ( int j = 0; j < 3; j++ ) {
+				ANIMB_SHORT( q[j] )
+			}
+			for ( int j = 0; j < 3; j++ ) {
+				ANIMB_SHORT( t[j] )
+			}
+			idCQuat cq( q[0] * quatScale, q[1] * quatScale, q[2] * quatScale );
+			baseFrame[i].q = cq.ToQuat();
+			baseFrame[i].t.Set( t[0] * offsetScale, t[1] * offsetScale, t[2] * offsetScale );
+		}
+
+		ANIMB_INT( num )
+		if ( num < 0 || num != numAnimatedComponents * numFrames ) {
+			ok = false;
+			break;
+		}
+		idList<short> rawFrames;
+		rawFrames.SetNum( num );
+		ANIMB_NEED( num * 2 )
+		for ( int i = 0; i < num; i++ ) {
+			short v;
+			memcpy( &v, p, 2 );
+			rawFrames[i] = LittleShort( v );
+			p += 2;
+		}
+
+		idList<float> componentScale;
+		componentScale.SetNum( numAnimatedComponents );
+		for ( int i = 0; i < numAnimatedComponents; i++ ) {
+			componentScale[i] = quatScale;
+		}
+		for ( int i = 0; i < jointInfo.Num(); i++ ) {
+			int c = jointInfo[i].firstComponent;
+			for ( int bit = 0; bit < 6; bit++ ) {
+				if ( jointInfo[i].animBits & ( 1 << bit ) ) {
+					if ( c >= 0 && c < numAnimatedComponents ) {
+						componentScale[c] = bit < 3 ? offsetScale : quatScale;
+					}
+					c++;
+				}
+			}
+		}
+		componentFrames.SetGranularity( 1 );
+		componentFrames.SetNum( num );
+		for ( int i = 0; i < num; i++ ) {
+			componentFrames[i] = rawFrames[i] * componentScale[ i % Max( 1, numAnimatedComponents ) ];
+		}
+
+		int len;
+		ANIMB_INT( len )
+		ANIMB_NEED( len + 12 )
+		p += len;
+		float delta[3];
+		memcpy( delta, p, 12 );
+		totaldelta.Set( LittleFloat( delta[0] ), LittleFloat( delta[1] ), LittleFloat( delta[2] ) );
+		p += 12;
+	} while ( 0 );
+
+#undef ANIMB_NEED
+#undef ANIMB_INT
+#undef ANIMB_SHORT
+
+	fileSystem->FreeFile( buffer );
+
+	if ( !ok || numFrames <= 0 || numJoints <= 0 || jointInfo.Num() != numJoints || baseFrame.Num() != numJoints ) {
+		common->Warning( "%s: bad binary animation", filename );
+		Free();
+		return false;
+	}
+	if ( frameRate <= 0 ) {
+		frameRate = 24;
+	}
+	animLength = ( ( numFrames - 1 ) * 1000 + frameRate - 1 ) / frameRate;
+	return true;
+}
+
 bool idMD5Anim::LoadAnim( const char *filename ) {
 	int		version;
 	idLexer	parser( LEXFL_ALLOWPATHNAMES | LEXFL_NOSTRINGESCAPECHARS | LEXFL_NOSTRINGCONCAT );
 	idToken	token;
 	int		i, j;
 	int		num;
+
+	idStr binaryName = va( "generated/animb/%s", filename );
+	binaryName.SetFileExtension( "animb" );
+	if ( LoadAnimBinary( binaryName ) ) {
+		name = filename;
+		return true;
+	}
 
 	if ( !parser.LoadFile( filename ) ) {
 		return false;

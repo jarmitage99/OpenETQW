@@ -49,6 +49,10 @@ public:
 	virtual void			FreeData( void );
 
 	float					TableLookup( float index ) const;
+	int						NumValues( void ) const { return values.Num(); }
+	float					GetValue( int index ) const { return values[ index ]; }
+	bool					IsClamp( void ) const { return clamp; }
+	bool					IsSnap( void ) const { return snap; }
 
 private:
 	bool					clamp;

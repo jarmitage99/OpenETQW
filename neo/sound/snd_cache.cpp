@@ -419,6 +419,10 @@ ID_TIME_T idSoundSample::GetNewTimeStamp( void ) const {
 		idStr oggName = name;
 		oggName.SetFileExtension( ".ogg" );
 		fileSystem->ReadFile( oggName, NULL, &timestamp );
+		if ( timestamp == FILE_NOT_FOUND_TIMESTAMP ) {
+			oggName = "generated/ogg/" + oggName;
+			fileSystem->ReadFile( oggName, NULL, &timestamp );
+		}
 	}
 	return timestamp;
 }

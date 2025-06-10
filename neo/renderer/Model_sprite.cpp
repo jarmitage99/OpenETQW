@@ -146,6 +146,8 @@ idRenderModel *	idRenderModelSprite::InstantiateDynamicModel( const struct rende
 
 	idVec3 right	= idVec3( 0.0f, renderEntity->shaderParms[ SHADERPARM_SPRITE_WIDTH ] * 0.5f, 0.0f );
 	idVec3 up		= idVec3( 0.0f, 0.0f, renderEntity->shaderParms[ SHADERPARM_SPRITE_HEIGHT ] * 0.5f );
+	const idVec3 center( renderEntity->shaderParms[ SHADERPARM_SPRITE_OFFSET ], 0.0f, 0.0f );
+	up += center;
 
 	tri->verts[ 0 ].xyz = up + right;
 	tri->verts[ 0 ].color[ 0 ] = red;
@@ -159,13 +161,13 @@ idRenderModel *	idRenderModelSprite::InstantiateDynamicModel( const struct rende
 	tri->verts[ 1 ].color[ 2 ] = blue;
 	tri->verts[ 1 ].color[ 3 ] = alpha;
 
-	tri->verts[ 2 ].xyz = - right - up;
+	tri->verts[ 2 ].xyz = center * 2.0f - right - up;
 	tri->verts[ 2 ].color[ 0 ] = red;
 	tri->verts[ 2 ].color[ 1 ] = green;
 	tri->verts[ 2 ].color[ 2 ] = blue;
 	tri->verts[ 2 ].color[ 3 ] = alpha;
 
-	tri->verts[ 3 ].xyz = right - up;
+	tri->verts[ 3 ].xyz = center * 2.0f + right - up;
 	tri->verts[ 3 ].color[ 0 ] = red;
 	tri->verts[ 3 ].color[ 1 ] = green;
 	tri->verts[ 3 ].color[ 2 ] = blue;
@@ -191,6 +193,7 @@ idBounds idRenderModelSprite::Bounds( const struct renderEntity_s *renderEntity 
 		b.ExpandSelf( 8.0f );
 	} else {
 		b.ExpandSelf( Max( renderEntity->shaderParms[ SHADERPARM_SPRITE_WIDTH ], renderEntity->shaderParms[ SHADERPARM_SPRITE_HEIGHT ] ) * 0.5f );
+		b.TranslateSelf( idVec3( renderEntity->shaderParms[ SHADERPARM_SPRITE_OFFSET ], 0.0f, 0.0f ) );
 	}
 	return b;
 }

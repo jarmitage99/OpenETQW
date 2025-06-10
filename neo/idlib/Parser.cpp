@@ -941,8 +941,15 @@ reads a token from the current line, continues reading on the next
 line only if a backslash '\' is found
 ================
 */
-int idParser::ReadLine( idToken *token ) {
+int idParser::ReadLine( idToken *token, bool multiline ) {
 	int crossline;
+
+	if ( multiline ) {
+		if ( !idParser::ReadSourceToken( token ) ) {
+			return false;
+		}
+		return (*token) != "%>";
+	}
 
 	crossline = 0;
 	do {
@@ -984,7 +991,8 @@ int idParser::Directive_include( void ) {
 		path.StripFilename();
 		path += "/";
 		path += token;
-		if ( !script->LoadFile( path, OSPath ) ) {
+		bool currentIsOSPath = OSPath || path[0] == '/' || ( path.Length() > 1 && path[1] == ':' );
+		if ( !script->LoadFile( path, currentIsOSPath ) ) {
 			// try absolute path
 			path = token;
 			if ( !script->LoadFile( path, OSPath ) ) {
@@ -1088,11 +1096,11 @@ int idParser::Directive_undef( void ) {
 idParser::Directive_define
 ================
 */
-int idParser::Directive_define( void ) {
+int idParser::Directive_define( bool isTemplate ) {
 	idToken token, *t, *last;
 	define_t *define;
 
-	if (!idParser::ReadLine( &token )) {
+	if (!idParser::ReadLine( &token, isTemplate )) {
 		idParser::Error( "#define without name" );
 		return false;
 	}
@@ -1123,7 +1131,7 @@ int idParser::Directive_define( void ) {
 	// add the define to the source
 	AddDefineToHash(define, idParser::definehash);
 	// if nothing is defined, just return
-	if ( !idParser::ReadLine( &token ) ) {
+	if ( !idParser::ReadLine( &token, isTemplate ) ) {
 		return true;
 	}
 	// if it is a define with parameters
@@ -1132,7 +1140,7 @@ int idParser::Directive_define( void ) {
 		last = NULL;
 		if ( !idParser::CheckTokenString(")") ) {
 			while(1) {
-				if ( !idParser::ReadLine( &token ) ) {
+				if ( !idParser::ReadLine( &token, isTemplate ) ) {
 					idParser::Error( "expected define parameter" );
 					return false;
 				}
@@ -1155,7 +1163,7 @@ int idParser::Directive_define( void ) {
 				last = t;
 				define->numparms++;
 				// read next token
-				if (!idParser::ReadLine( &token )) {
+				if (!idParser::ReadLine( &token, isTemplate )) {
 					idParser::Error( "define parameters not terminated" );
 					return false;
 				}
@@ -1170,7 +1178,7 @@ int idParser::Directive_define( void ) {
 				}
 			}
 		}
-		if ( !idParser::ReadLine( &token ) ) {
+		if ( !idParser::ReadLine( &token, isTemplate ) ) {
 			return true;
 		}
 	}
@@ -1178,6 +1186,14 @@ int idParser::Directive_define( void ) {
 	last = NULL;
 	do
 	{
+		if ( isTemplate && token.type == TT_PUNCTUATION && token == "$" ) {
+			idToken end;
+			idParser::ReadLine( &end, isTemplate );
+			if ( end == "endtemplate" ) {
+				break;
+			}
+			idParser::UnreadSourceToken( &end );
+		}
 		t = new idToken(token);
 		if ( t->type == TT_NAME && !strcmp( t->c_str(), define->name ) ) {
 			t->flags |= TOKEN_FL_RECURSIVE_DEFINE;
@@ -1188,7 +1204,7 @@ int idParser::Directive_define( void ) {
 		if ( last ) last->next = t;
 		else define->tokens = t;
 		last = t;
-	} while( idParser::ReadLine( &token ) );
+	} while( idParser::ReadLine( &token, isTemplate ) );
 
 	if ( last ) {
 		// check for merge operators at the beginning or end
@@ -1328,6 +1344,7 @@ typedef struct value_s
 	int intvalue;
 	double floatvalue;
 	int parentheses;
+	const idToken *string;
 	struct value_s *prev, *next;
 } value_t;
 
@@ -1380,6 +1397,7 @@ int PC_OperatorPriority(int op) {
 	}													\
 	else {												\
 		val = &value_heap[numvalues++];					\
+		val->string = NULL;								\
 	}
 
 #define FreeValue(val)
@@ -1498,6 +1516,31 @@ int idParser::EvaluateTokens( idToken *tokens, int *intvalue, double *floatvalue
 				lastwasvalue = 1;
 				//
 				negativevalue = 0;
+				break;
+			}
+			case TT_STRING:
+			{
+				if ( lastwasvalue || negativevalue ) {
+					idParser::Error( "syntax error in #if/#elif" );
+					error = 1;
+					break;
+				}
+				if ( lastoperator && lastoperator->op != P_LOGIC_EQ && lastoperator->op != P_LOGIC_UNEQ ) {
+					idParser::Error( "only == and != are allowed on strings" );
+					error = 1;
+					break;
+				}
+				AllocValue(v);
+				v->intvalue = 0;
+				v->floatvalue = 0;
+				v->string = t;
+				v->parentheses = parentheses;
+				v->next = NULL;
+				v->prev = lastvalue;
+				if (lastvalue) lastvalue->next = v;
+				else firstvalue = v;
+				lastvalue = v;
+				lastwasvalue = 1;
 				break;
 			}
 			case TT_PUNCTUATION:
@@ -1711,10 +1754,26 @@ int idParser::EvaluateTokens( idToken *tokens, int *intvalue, double *floatvalue
 									v1->floatvalue = v1->floatvalue >= v2->floatvalue; break;
 			case P_LOGIC_LEQ:		v1->intvalue = v1->intvalue <= v2->intvalue;
 									v1->floatvalue = v1->floatvalue <= v2->floatvalue; break;
-			case P_LOGIC_EQ:		v1->intvalue = v1->intvalue == v2->intvalue;
-									v1->floatvalue = v1->floatvalue == v2->floatvalue; break;
-			case P_LOGIC_UNEQ:		v1->intvalue = v1->intvalue != v2->intvalue;
-									v1->floatvalue = v1->floatvalue != v2->floatvalue; break;
+			case P_LOGIC_EQ:
+				if ( v1->string && v2->string ) {
+					v1->intvalue = v1->string->Icmp( v2->string->c_str() ) == 0;
+					v1->floatvalue = v1->intvalue;
+				} else {
+					v1->intvalue = v1->intvalue == v2->intvalue;
+					v1->floatvalue = v1->floatvalue == v2->floatvalue;
+				}
+				v1->string = NULL;
+				break;
+			case P_LOGIC_UNEQ:
+				if ( v1->string && v2->string ) {
+					v1->intvalue = v1->string->Icmp( v2->string->c_str() ) != 0;
+					v1->floatvalue = v1->intvalue;
+				} else {
+					v1->intvalue = v1->intvalue != v2->intvalue;
+					v1->floatvalue = v1->floatvalue != v2->floatvalue;
+				}
+				v1->string = NULL;
+				break;
 			case P_LOGIC_GREATER:	v1->intvalue = v1->intvalue > v2->intvalue;
 									v1->floatvalue = v1->floatvalue > v2->floatvalue; break;
 			case P_LOGIC_LESS:		v1->intvalue = v1->intvalue < v2->intvalue;
@@ -1870,7 +1929,7 @@ int idParser::Evaluate( int *intvalue, double *floatvalue, int integer ) {
 			}
 		}
 		//if the token is a number or a punctuation
-		else if (token.type == TT_NUMBER || token.type == TT_PUNCTUATION) {
+		else if (token.type == TT_STRING || token.type == TT_NUMBER || token.type == TT_PUNCTUATION) {
 			t = new idToken(token);
 			t->next = NULL;
 			if (lasttoken) lasttoken->next = t;
@@ -1966,9 +2025,9 @@ int idParser::DollarEvaluate( int *intvalue, double *floatvalue, int integer) {
 			}
 		}
 		//if the token is a number or a punctuation
-		else if (token.type == TT_NUMBER || token.type == TT_PUNCTUATION) {
-			if ( token[0] == '(' ) indent++;
-			else if ( token[0] == ')' ) indent--;
+		else if (token.type == TT_STRING || token.type == TT_NUMBER || token.type == TT_PUNCTUATION) {
+			if ( token.type == TT_PUNCTUATION && token[0] == '(' ) indent++;
+			else if ( token.type == TT_PUNCTUATION && token[0] == ')' ) indent--;
 			if (indent <= 0) {
 				break;
 			}
@@ -2348,15 +2407,76 @@ int idParser::ReadDollarDirective( void ) {
 	}
 	// if if is a name
 	if (token.type == TT_NAME) {
+		if ( token == "if" ) {
+			return idParser::DollarDirective_if();
+		} else if ( token == "ifdef" ) {
+			return idParser::DollarDirective_if_def( INDENT_IFDEF );
+		} else if ( token == "ifndef" ) {
+			return idParser::DollarDirective_if_def( INDENT_IFNDEF );
+		} else if ( token == "elif" ) {
+			return idParser::DollarDirective_elif();
+		} else if ( token == "else" ) {
+			return idParser::Directive_else();
+		} else if ( token == "endif" ) {
+			return idParser::Directive_endif();
+		}
+		if ( idParser::skip ) {
+			return true;
+		}
 		if ( token == "evalint" ) {
 			return idParser::DollarDirective_evalint();
 		}
 		else if ( token == "evalfloat" ) {
 			return idParser::DollarDirective_evalfloat();
 		}
+		else if ( token == "template" ) {
+			return idParser::Directive_define( true );
+		}
 	}
 	idParser::UnreadSourceToken( &token );
 	return false;
+}
+
+int idParser::DollarDirective_if_def( int type ) {
+	idToken token;
+
+	if ( !idParser::ReadSourceToken( &token ) ) {
+		idParser::Error( "$ifdef without name" );
+		return false;
+	}
+	if ( token.type != TT_NAME ) {
+		idParser::UnreadSourceToken( &token );
+		idParser::Error( "expected name after $ifdef, found '%s'", token.c_str() );
+		return false;
+	}
+	int skip = ( type == INDENT_IFDEF ) == ( FindHashedDefine( idParser::definehash, token.c_str() ) == NULL );
+	idParser::PushIndent( type, skip );
+	return true;
+}
+
+int idParser::DollarDirective_if( void ) {
+	int value = 0;
+
+	if ( !idParser::skip && !idParser::DollarEvaluate( &value, NULL, true ) ) {
+		return false;
+	}
+	idParser::PushIndent( INDENT_IF, idParser::skip || value == 0 );
+	return true;
+}
+
+int idParser::DollarDirective_elif( void ) {
+	int type, skip, value = 0;
+
+	idParser::PopIndent( &type, &skip );
+	if ( !type || type == INDENT_ELSE ) {
+		idParser::Error( "misplaced $elif" );
+		return false;
+	}
+	if ( !idParser::DollarEvaluate( &value, NULL, true ) ) {
+		return false;
+	}
+	idParser::PushIndent( INDENT_ELIF, value == 0 );
+	return true;
 }
 
 /*
@@ -2379,6 +2499,13 @@ int idParser::ReadToken( idToken *token ) {
 			}
 			continue;
 		}
+		if ( !(idParser::scriptstack->GetFlags() & LEXFL_NODOLLARPRECOMPILE) ) {
+			if ( token->type == TT_PUNCTUATION && (*token)[0] == '$' && (*token)[1] == '\0' ) {
+				if ( idParser::ReadDollarDirective() ) {
+					continue;
+				}
+			}
+		}
 		// if skipping source because of conditional compilation
 		if ( idParser::skip ) {
 			continue;
@@ -2392,16 +2519,6 @@ int idParser::ReadToken( idToken *token ) {
 				}
 				else {
 					idParser::UnreadSourceToken( &newtoken );
-				}
-			}
-		}
-		//
-		if ( !(idParser::scriptstack->GetFlags() & LEXFL_NODOLLARPRECOMPILE) ) {
-			// check for special precompiler directives
-			if ( token->type == TT_PUNCTUATION && (*token)[0] == '$' && (*token)[1] == '\0' ) {
-				// read the precompiler directive
-				if ( idParser::ReadDollarDirective() ) {
-					continue;
 				}
 			}
 		}
@@ -3087,6 +3204,33 @@ int idParser::LoadMemory(const char *ptr, int length, const char *name ) {
 		delete script;
 		return false;
 	}
+	script->SetFlags( idParser::flags );
+	script->SetPunctuations( idParser::punctuations );
+	script->next = NULL;
+	idParser::filename = name;
+	idParser::scriptstack = script;
+	idParser::tokens = NULL;
+	idParser::indentstack = NULL;
+	idParser::skip = 0;
+	idParser::loaded = true;
+
+	if ( !idParser::definehash ) {
+		idParser::defines = NULL;
+		idParser::definehash = (define_t **) Mem_ClearedAlloc( DEFINEHASHSIZE * sizeof(define_t *) );
+		idParser::AddGlobalDefinesToSource();
+	}
+	return true;
+}
+
+int idParser::LoadTokenStream( const idList<unsigned short>& indices, const idTokenCache& tokens, const char *name ) {
+	idLexer *script;
+
+	if ( idParser::loaded ) {
+		idLib::common->FatalError( "idParser::LoadTokenStream: another source already loaded" );
+		return false;
+	}
+	script = new idLexer();
+	script->LoadTokenStream( indices, tokens, name );
 	script->SetFlags( idParser::flags );
 	script->SetPunctuations( idParser::punctuations );
 	script->next = NULL;

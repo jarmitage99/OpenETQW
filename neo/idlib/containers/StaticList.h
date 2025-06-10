@@ -48,6 +48,25 @@ public:
 
 	void				Clear( void );										// marks the list as empty.  does not deallocate or intialize data.
 	int					Num( void ) const;									// returns number of elements in list
+	bool				Empty( void ) const { return Num() == 0; }
+	type *				Begin( void ) { return list; }
+	type *				End( void ) { return list + num; }
+	const type *		Begin( void ) const { return list; }
+	const type *		End( void ) const { return list + num; }
+	bool				RemoveFast( const type & obj ) {
+		for ( int i = 0; i < num; i++ ) {
+			if ( list[ i ] == obj ) {
+				num--;
+				list[ i ] = list[ num ];
+				return true;
+			}
+		}
+		return false;
+	}
+	void				Sort( int ( *compare )( const type *, const type * ) ) {
+		typedef int cmp_c( const void *, const void * );
+		qsort( ( void * )list, ( size_t )num, sizeof( type ), ( cmp_c * )compare );
+	}
 	int					Max( void ) const;									// returns the maximum number of elements in the list
 	void				SetNum( int newnum );								// set number of elements in list
 

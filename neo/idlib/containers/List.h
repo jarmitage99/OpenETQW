@@ -132,6 +132,48 @@ public:
 	void			Swap( idList<type> &other );						// swap the contents of the lists
 	void			DeleteContents( bool clear );						// delete the contents of the list
 
+	typedef type*		Iterator;
+	typedef const type*	ConstIterator;
+
+	bool			Empty( void ) const { return num == 0; }
+	void			PreAllocate( int newSize ) {
+		if ( newSize > size ) {
+			Resize( newSize );
+		}
+	}
+	type *			FindElement( const type & obj ) const { return Find( obj ); }
+	void			Fill( int newNum, const type & obj ) {
+		SetNum( newNum, false );
+		for ( int i = 0; i < num; i++ ) {
+			list[ i ] = obj;
+		}
+	}
+	bool			RemoveIndexFast( int index ) {
+		if ( ( index < 0 ) || ( index >= num ) ) {
+			return false;
+		}
+		num--;
+		if ( index != num ) {
+			list[ index ] = list[ num ];
+		}
+		return true;
+	}
+	bool			RemoveFast( const type & obj ) {
+		int index = FindIndex( obj );
+		if ( index < 0 ) {
+			return false;
+		}
+		return RemoveIndexFast( index );
+	}
+	Iterator		Begin( void ) { return list; }
+	Iterator		End( void ) { return list + num; }
+	ConstIterator	Begin( void ) const { return list; }
+	ConstIterator	End( void ) const { return list + num; }
+	type &			Front( void ) { return list[ 0 ]; }
+	const type &	Front( void ) const { return list[ 0 ]; }
+	type &			Back( void ) { return list[ num - 1 ]; }
+	const type &	Back( void ) const { return list[ num - 1 ]; }
+
 #if __cplusplus >= 201103L || defined(_MSVC_LANG) && _MSVC_LANG >= 201103L
 	// begin and end allow using C++11 for(ElemType& e : myIdlist) { ... }
 	type* begin() {
@@ -977,5 +1019,12 @@ ID_INLINE void idList<type>::Swap( idList<type> &other ) {
 	idSwap( granularity, other.granularity );
 	idSwap( list, other.list );
 }
+
+template< class type >
+class idListGranularityOne : public idList<type> {
+public:
+	idListGranularityOne( int gran = 1 ) : idList<type>( gran ) {
+	}
+};
 
 #endif /* !__LIST_H__ */

@@ -603,6 +603,7 @@ void idCollisionModelManagerLocal::RotateTrmEdgeThroughPolygon( cm_traceWork_t *
 		}
 		tw->trace.c.contents = poly->contents;
 		tw->trace.c.material = poly->material;
+		tw->trace.c.polygon = poly;
 		tw->trace.c.type = CONTACT_EDGE;
 		tw->trace.c.modelFeature = edgeNum;
 		tw->trace.c.trmFeature = trmEdge - tw->edges;
@@ -968,6 +969,7 @@ void idCollisionModelManagerLocal::RotateTrmVertexThroughPolygon( cm_traceWork_t
 		tw->trace.c.dist = poly->plane.Dist();
 		tw->trace.c.contents = poly->contents;
 		tw->trace.c.material = poly->material;
+		tw->trace.c.polygon = poly;
 		tw->trace.c.type = CONTACT_TRMVERTEX;
 		tw->trace.c.modelFeature = *reinterpret_cast<int *>(&poly);
 		tw->trace.c.trmFeature = v - tw->vertices;
@@ -1036,6 +1038,7 @@ void idCollisionModelManagerLocal::RotateVertexThroughTrmPolygon( cm_traceWork_t
 		tw->trace.c.dist = tw->trace.c.normal * v->p;
 		tw->trace.c.contents = poly->contents;
 		tw->trace.c.material = poly->material;
+		tw->trace.c.polygon = poly;
 		tw->trace.c.type = CONTACT_MODELVERTEX;
 		tw->trace.c.modelFeature = v - tw->model->vertices;
 		tw->trace.c.trmFeature = trmpoly - tw->polys;
@@ -1278,6 +1281,7 @@ void idCollisionModelManagerLocal::Rotation180( trace_t *results, const idVec3 &
 	tw.trace.fraction = 1.0f;
 	tw.trace.c.contents = 0;
 	tw.trace.c.type = CONTACT_NONE;
+	tw.trace.c.polygon = NULL;
 	tw.contents = contentMask;
 	tw.isConvex = true;
 	tw.rotation = true;
@@ -1620,6 +1624,38 @@ void idCollisionModelManagerLocal::Rotation( trace_t *results, const idVec3 &sta
 	assert( ((byte *)&trmAxis) < ((byte *)results) || ((byte *)&trmAxis) > (((byte *)results) + sizeof( trace_t )) );
 
 	memset( results, 0, sizeof( *results ) );
+
+	if ( IsCompoundModel( model ) ) {
+		const idList<int> &subModels = models[model]->subModels;
+		trace_t best, sub;
+		bool first = true;
+		const bool halfTurn = idMath::Fabs( rotation.GetAngle() ) >= 180.0f;
+		idBounds query( start );
+		if ( trm ) {
+			query.FromBoundsRotation( trm->bounds, start, trmAxis, rotation );
+		} else {
+			query.FromPointRotation( start, rotation );
+		}
+		for ( int i = 0; i < subModels.Num(); i++ ) {
+			if ( !halfTurn && CompoundBlockMissed( subModels[i], query, modelOrigin, modelAxis ) ) {
+				continue;
+			}
+			Rotation( &sub, start, rotation, trm, trmAxis, contentMask, subModels[i], modelOrigin, modelAxis );
+			if ( first || sub.fraction < best.fraction ) {
+				best = sub;
+				first = false;
+			}
+			if ( best.fraction == 0.0f ) {
+				break;
+			}
+		}
+		if ( first ) {
+			Rotation( results, start, rotation, trm, trmAxis, contentMask, subModels[0], modelOrigin, modelAxis );
+		} else {
+			*results = best;
+		}
+		return;
+	}
 
 	// if special position test
 	if ( rotation.GetAngle() == 0.0f ) {

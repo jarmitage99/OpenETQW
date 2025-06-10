@@ -116,6 +116,7 @@ typedef enum {
 	FC_SCRIPTFUNCTIONOBJECT,
 	FC_EVENTFUNCTION,
 	FC_SOUND,
+	FC_SOUND_CHANNEL,
 	FC_SOUND_VOICE,
 	FC_SOUND_VOICE2,
 	FC_SOUND_BODY,
@@ -248,6 +249,7 @@ public:
 	size_t					Allocated( void ) const;
 	size_t					Size( void ) const { return sizeof( *this ) + Allocated(); };
 	bool					LoadAnim( const char *filename );
+	bool					LoadAnimBinary( const char *filename );
 
 	void					IncreaseRefs( void ) const;
 	void					DecreaseRefs( void ) const;
@@ -362,7 +364,8 @@ public:
 
 private:
 	void						CopyDecl( const idDeclModelDef *decl );
-	bool						ParseAnim( idLexer &src, int numDefaultAnims );
+	bool						ParseAnim( idLexer &src, int numDefaultAnims, const char *namePrefix = "" );
+	bool						ParseAnimGroup( idLexer &src, int numDefaultAnims, const char *namePrefix );
 
 private:
 	idVec3						offset;

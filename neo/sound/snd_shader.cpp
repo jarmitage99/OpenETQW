@@ -355,6 +355,9 @@ bool idSoundShader::ParseShader( idLexer &src ) {
 				entries[ numEntries ] = soundSystemLocal.soundCache->FindSound( token.c_str(), onDemand );
 				numEntries++;
 			}
+		} else if ( !token.Icmp( "compression" ) || !token.Icmp( "farDistance" ) ) {
+			src.ReadToken( &token );
+		} else if ( !token.Icmp( "occlude_once" ) || !token.Icmp( "lowPriority" ) || !token.Icmp( "randomize" ) ) {
 		} else {
 			src.Warning( "unknown token '%s'", token.c_str() );
 			return false;

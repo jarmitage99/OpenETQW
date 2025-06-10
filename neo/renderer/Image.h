@@ -420,6 +420,7 @@ public:
 	idImage *			alphaRampImage;				// 0-255 in alpha, 255 in RGB
 	idImage *			alphaNotchImage;			// 2x1 texture with just 1110 and 1111 with point sampling
 	idImage *			whiteImage;					// full of 0xff
+	idImage *			grayImage;
 	idImage *			blackImage;					// full of 0x00
 	idImage *			normalCubeMapImage;			// cube map to normalize STR into RGB
 	idImage *			noFalloffImage;				// all 255, but zero clamped
@@ -520,5 +521,10 @@ IMAGEPROGRAM
 
 void R_LoadImageProgram( const char *name, byte **pic, int *width, int *height, ID_TIME_T *timestamp, textureDepth_t *depth = NULL );
 const char *R_ParsePastImageProgram( idLexer &src );
+
+#define MEGATEXTURE_IMAGE_PREFIX	"_megatexture/"
+
+void R_MegaTextureImageName( const char *megaName, idStr &imageName );
+void R_LoadMegaTextureImage( const char *imageName, byte **pic, int *width, int *height, ID_TIME_T *timestamp );
 
 #endif

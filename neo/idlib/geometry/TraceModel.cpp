@@ -31,6 +31,109 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "idlib/geometry/TraceModel.h"
 
+void idTraceModel::SetupFrustum( const idBounds &boxBounds, const float topOffset ) {
+	int i;
+
+	type = TRM_CUSTOM;
+	numVerts = 8;
+	numEdges = 12;
+	numPolys = 6;
+
+	for ( i = 0; i < 4; i++ ) {
+		edges[ i + 1 ].v[0] = i;
+		edges[ i + 1 ].v[1] = (i + 1) & 3;
+		edges[ i + 5 ].v[0] = 4 + i;
+		edges[ i + 5 ].v[1] = 4 + ((i + 1) & 3);
+		edges[ i + 9 ].v[0] = i;
+		edges[ i + 9 ].v[1] = 4 + i;
+	}
+
+	polys[0].numEdges = 4;
+	polys[0].edges[0] = -4;
+	polys[0].edges[1] = -3;
+	polys[0].edges[2] = -2;
+	polys[0].edges[3] = -1;
+
+	polys[1].numEdges = 4;
+	polys[1].edges[0] = 5;
+	polys[1].edges[1] = 6;
+	polys[1].edges[2] = 7;
+	polys[1].edges[3] = 8;
+
+	polys[2].numEdges = 4;
+	polys[2].edges[0] = 1;
+	polys[2].edges[1] = 10;
+	polys[2].edges[2] = -5;
+	polys[2].edges[3] = -9;
+
+	polys[3].numEdges = 4;
+	polys[3].edges[0] = 2;
+	polys[3].edges[1] = 11;
+	polys[3].edges[2] = -6;
+	polys[3].edges[3] = -10;
+
+	polys[4].numEdges = 4;
+	polys[4].edges[0] = 3;
+	polys[4].edges[1] = 12;
+	polys[4].edges[2] = -7;
+	polys[4].edges[3] = -11;
+
+	polys[5].numEdges = 4;
+	polys[5].edges[0] = 4;
+	polys[5].edges[1] = 9;
+	polys[5].edges[2] = -8;
+	polys[5].edges[3] = -12;
+
+	isConvex = true;
+
+	offset = ( boxBounds[0] + boxBounds[1] ) * 0.5f;
+	for ( i = 0; i < 8; i++ ) {
+		verts[i][0] = boxBounds[(i^(i>>1))&1][0];
+		verts[i][1] = boxBounds[(i>>1)&1][1];
+		verts[i][2] = boxBounds[(i>>2)&1][2];
+	}
+
+	verts[ 4 ][ 0 ] -= topOffset;
+	verts[ 4 ][ 1 ] -= topOffset;
+
+	verts[ 5 ][ 0 ] += topOffset;
+	verts[ 5 ][ 1 ] -= topOffset;
+
+	verts[ 6 ][ 0 ] += topOffset;
+	verts[ 6 ][ 1 ] += topOffset;
+
+	verts[ 7 ][ 0 ] -= topOffset;
+	verts[ 7 ][ 1 ] += topOffset;
+
+	int e0, e1, e2, e3;
+	int v0, v1, v2, v3;
+	for ( i = 0; i < numPolys; i++ ) {
+		e0 = polys[i].edges[0];
+		e1 = polys[i].edges[1];
+		e2 = polys[i].edges[2];
+		e3 = polys[i].edges[3];
+		(void)e3;
+		v0 = edges[abs(e0)].v[INTSIGNBITSET(e0)];
+		v1 = edges[abs(e0)].v[INTSIGNBITNOTSET(e0)];
+		v2 = edges[abs(e1)].v[INTSIGNBITNOTSET(e1)];
+		v3 = edges[abs(e2)].v[INTSIGNBITNOTSET(e2)];
+		polys[i].normal = ( verts[v1] - verts[v0] ).Cross( verts[v2] - verts[v1] );
+		polys[i].normal.Normalize();
+		polys[i].dist = polys[i].normal * verts[v0];
+		polys[i].bounds[0] = polys[i].bounds[1] = verts[v0];
+		polys[i].bounds.AddPoint( verts[v1] );
+		polys[i].bounds.AddPoint( verts[v2] );
+		polys[i].bounds.AddPoint( verts[v3] );
+	}
+
+	bounds = boxBounds;
+	for ( i = 0; i < numVerts; i++ ) {
+		bounds.AddPoint( verts[i] );
+	}
+
+	GenerateEdgeNormals();
+}
+
 /*
 ============
 idTraceModel::SetupBox

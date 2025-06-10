@@ -110,6 +110,7 @@ public:
 						// axial box
 	void				SetupBox( const idBounds &boxBounds );
 	void				SetupBox( const float size );
+	void				SetupFrustum( const idBounds &boxBounds, const float topOffset );
 						// octahedron
 	void				SetupOctahedron( const idBounds &octBounds );
 	void				SetupOctahedron( const float size );

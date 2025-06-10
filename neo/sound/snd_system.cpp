@@ -1540,3 +1540,23 @@ int idSoundSystemLocal::IsEFXAvailable( void ) {
 	return EFXAvailable;
 #endif
 }
+
+static void ListOpenALDevices( const char *devs, idStrList &devices ) {
+	devices.Clear();
+	while ( devs && *devs ) {
+		devices.Append( devs );
+		devs += strlen( devs ) + 1;
+	}
+}
+
+void idSoundSystemLocal::ListPlaybackDevices( idStrList &devices ) {
+#if defined(ID_DEDICATED)
+	devices.Clear();
+#else
+	if ( alcIsExtensionPresent( NULL, "ALC_ENUMERATE_ALL_EXT" ) ) {
+		ListOpenALDevices( alcGetString( NULL, ALC_ALL_DEVICES_SPECIFIER ), devices );
+	} else {
+		ListOpenALDevices( alcGetString( NULL, ALC_DEVICE_SPECIFIER ), devices );
+	}
+#endif
+}

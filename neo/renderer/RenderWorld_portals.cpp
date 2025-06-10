@@ -33,6 +33,8 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "renderer/tr_local.h"
 
+static idCVar r_showDitheredEntities( "r_showDitheredEntities", "0", CVAR_RENDERER | CVAR_BOOL, "print the entities drawn with a distance fade" );
+
 /*
 
 
@@ -621,6 +623,15 @@ void idRenderWorldLocal::AddAreaEntityRefs( int areaNum, const portalStack_t *ps
 			}
 		}
 
+		int dither = 0;
+		if ( entity->parms.maxVisDist > 0.0f && r_useMaxVisDist.GetBool() ) {
+			bool culled;
+			dither = R_ETQW_DistanceDither( entity, tr.viewDef, &culled );
+			if ( culled ) {
+				continue;
+			}
+		}
+
 		// cull reference bounds
 		if ( CullEntityByPortals( entity, ps ) ) {
 			// we are culled out through this portal chain, but it might
@@ -629,6 +640,15 @@ void idRenderWorldLocal::AddAreaEntityRefs( int areaNum, const portalStack_t *ps
 		}
 
 		vEnt = R_SetEntityDefViewEntity( entity );
+
+		vEnt->etqwDither = dither;
+		if ( dither && r_showDitheredEntities.GetBool() ) {
+			common->Printf( "DITHER %s dither %d radius %.0f maxVis %.0f minVis %.0f falloff %.3f\n", entity->parms.hModel ? entity->parms.hModel->Name() : "?", dither, entity->referenceBounds.GetRadius(), entity->parms.maxVisDist, entity->parms.minVisDist, entity->parms.visDistFalloff );
+			for ( int s = 0; entity->parms.hModel && s < entity->parms.hModel->NumSurfaces(); s++ ) {
+				const modelSurface_t *surf = entity->parms.hModel->Surface( s );
+				common->Printf( "  surf %s tris %d bounds %s\n", surf->shader ? surf->shader->GetName() : "?", surf->geometry ? surf->geometry->numIndexes / 3 : 0, surf->geometry ? va( "%s - %s", surf->geometry->bounds[0].ToString( 0 ), surf->geometry->bounds[1].ToString( 0 ) ) : "" );
+			}
+		}
 
 		// possibly expand the scissor rect
 		vEnt->scissorRect.Union( ps->rect );
@@ -1069,6 +1089,32 @@ void idRenderWorldLocal::ShowPortals() {
 				qglVertex3fv( (*w)[j].ToFloatPtr() );
 			}
 			qglEnd();
+		}
+	}
+}
+
+void idRenderWorldLocal::EtqwFloodAreas( int areaNum, int blockFlags, idList<int> &areas ) const {
+	areas.Clear();
+	if ( areaNum < 0 || areaNum >= numPortalAreas ) {
+		return;
+	}
+	idList<bool> visited;
+	visited.SetNum( numPortalAreas );
+	for ( int i = 0; i < numPortalAreas; i++ ) {
+		visited[i] = false;
+	}
+	visited[areaNum] = true;
+	areas.Append( areaNum );
+	for ( int i = 0; i < areas.Num(); i++ ) {
+		for ( const portal_t *p = portalAreas[ areas[i] ].portals; p != NULL; p = p->next ) {
+			if ( p->doublePortal->etqwFlags & blockFlags ) {
+				continue;
+			}
+			if ( visited[ p->intoArea ] ) {
+				continue;
+			}
+			visited[ p->intoArea ] = true;
+			areas.Append( p->intoArea );
 		}
 	}
 }

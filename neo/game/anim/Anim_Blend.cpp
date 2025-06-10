@@ -350,6 +350,16 @@ const char *idAnim::AddFrameCommand( const idDeclModelDef *modelDef, int framenu
 				gameLocal.Warning( "Sound '%s' not found", token.c_str() );
 			}
 		}
+	} else if ( token == "sound_channel" ) {
+		if( !src.ReadTokenOnLine( &token ) || !src.ReadTokenOnLine( &token ) ) {
+			return "Unexpected end of line";
+		}
+		fc.type = FC_SOUND_CHANNEL;
+		if ( !token.Cmpn( "snd_", 4 ) ) {
+			fc.string = new idStr( token );
+		} else {
+			fc.soundShader = declManager->FindSound( token );
+		}
 	} else if ( token == "sound_voice" ) {
 		if( !src.ReadTokenOnLine( &token ) ) {
 			return "Unexpected end of line";
@@ -702,6 +712,14 @@ void idAnim::CallFrameCommands( idEntity *ent, int from, int to ) const {
 							gameLocal.Warning( "Framecommand 'sound' on entity '%s', anim '%s', frame %d: Could not find sound '%s'",
 								ent->name.c_str(), FullName(), frame + 1, command.string->c_str() );
 						}
+					} else {
+						ent->StartSoundShader( command.soundShader, SND_CHANNEL_ANY, 0, false, NULL );
+					}
+					break;
+				}
+				case FC_SOUND_CHANNEL: {
+					if ( !command.soundShader ) {
+						ent->StartSound( command.string->c_str(), SND_CHANNEL_ANY, 0, false, NULL );
 					} else {
 						ent->StartSoundShader( command.soundShader, SND_CHANNEL_ANY, 0, false, NULL );
 					}
@@ -2379,7 +2397,56 @@ void idDeclModelDef::SetupJoints( int *numJoints, idJointMat **jointList, idBoun
 idDeclModelDef::ParseAnim
 =====================
 */
-bool idDeclModelDef::ParseAnim( idLexer &src, int numDefaultAnims ) {
+bool idDeclModelDef::ParseAnimGroup( idLexer &src, int numDefaultAnims, const char *namePrefix ) {
+	idToken name, token;
+	if ( !src.ReadToken( &name ) ) {
+		return false;
+	}
+	while ( src.ReadToken( &token ) && token != "{" ) {
+	}
+	if ( token != "{" ) {
+		return false;
+	}
+	idStr prefix = va( "%s%s_", namePrefix, name.c_str() );
+	while ( src.ReadToken( &token ) ) {
+		if ( token == "}" ) {
+			return true;
+		}
+		if ( !token.Icmp( "animGroup" ) ) {
+			if ( !ParseAnimGroup( src, numDefaultAnims, prefix ) ) {
+				return false;
+			}
+		} else if ( token == "anim" ) {
+			idToken animName;
+			if ( !src.ReadToken( &animName ) ) {
+				return false;
+			}
+			idStr fullName = prefix + animName;
+			int i;
+			for ( i = numDefaultAnims; i < anims.Num(); i++ ) {
+				if ( !strcmp( anims[ i ]->FullName(), fullName ) ) {
+					break;
+				}
+			}
+			if ( i < anims.Num() ) {
+				while ( src.ReadToken( &token ) && token != "{" ) {
+				}
+				src.SkipBracedSection( false );
+				continue;
+			}
+			src.UnreadToken( &animName );
+			if ( !ParseAnim( src, numDefaultAnims, prefix ) ) {
+				return false;
+			}
+		} else {
+			src.Warning( "unknown token '%s' in animGroup", token.c_str() );
+			return false;
+		}
+	}
+	return false;
+}
+
+bool idDeclModelDef::ParseAnim( idLexer &src, int numDefaultAnims, const char *namePrefix ) {
 	int				i;
 	int				len;
 	idAnim			*anim;
@@ -2398,6 +2465,9 @@ bool idDeclModelDef::ParseAnim( idLexer &src, int numDefaultAnims ) {
 		src.Warning( "Unexpected end of file" );
 		MakeDefault();
 		return false;
+	}
+	if ( namePrefix[0] ) {
+		realname.Insert( namePrefix, 0 );
 	}
 	alias = realname;
 
@@ -2515,28 +2585,31 @@ bool idDeclModelDef::ParseAnim( idLexer &src, int numDefaultAnims ) {
 					MakeDefault();
 					return false;
 				}
-				if ( token.type == TT_PUNCTUATION && token == "-" ) {
+				if ( token == "begin" || token == "start" ) {
+					framenum = 1;
+				} else if ( token == "end" ) {
+					framenum = anim->MD5Anim( 0 ) ? anim->MD5Anim( 0 )->NumFrames() : 1;
+				} else if ( token.type == TT_PUNCTUATION && token == "-" ) {
 					src.Warning( "Invalid frame # after 'frame'" );
 					MakeDefault();
 					return false;
 				} else if ( token.type != TT_NUMBER || token.subtype == TT_FLOAT ) {
 					src.Error( "expected integer value, found '%s'", token.c_str() );
+					framenum = 1;
+				} else {
+					// get the frame number
+					framenum = token.GetIntValue();
 				}
-
-				// get the frame number
-				framenum = token.GetIntValue();
 
 				// put the command on the specified frame of the animation
 				err = anim->AddFrameCommand( this, framenum, src, NULL );
 				if ( err ) {
-					src.Warning( "%s", err );
-					MakeDefault();
-					return false;
+					gameLocal.DPrintf( "%s: %s\n", GetName(), err );
+					src.SkipRestOfLine();
 				}
 			} else {
-				src.Warning( "Unknown command '%s'", token.c_str() );
-				MakeDefault();
-				return false;
+				gameLocal.DPrintf( "%s: unknown anim command '%s'\n", GetName(), token.c_str() );
+				src.SkipRestOfLine();
 			}
 		}
 	}
@@ -2686,6 +2759,16 @@ bool idDeclModelDef::Parse( const char *text, const int textLength ) {
 			}
 			if ( !num ) {
 				src.Warning( "Couldn't find anim '%s' to remove", token2.c_str() );
+				MakeDefault();
+				return false;
+			}
+		} else if ( !token.Icmp( "animGroup" ) ) {
+			if ( !modelHandle ) {
+				src.Warning( "Must specify mesh before defining anims" );
+				MakeDefault();
+				return false;
+			}
+			if ( !ParseAnimGroup( src, numDefaultAnims, "" ) ) {
 				MakeDefault();
 				return false;
 			}

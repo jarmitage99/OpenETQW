@@ -27,6 +27,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "sys/platform.h"
+#include "idlib/hashing/MD5.h"
 #include "idlib/hashing/MD4.h"
 #include "renderer/tr_local.h"
 
@@ -75,6 +76,7 @@ int idImage::BitsForInternalFormat( int internalFormat ) const {
 		return 8;
 	case GL_ALPHA8:
 		return 8;
+	case GL_DEPTH_COMPONENT24:
 	case GL_RGBA8:
 		return 32;
 	case GL_RGB8:
@@ -420,6 +422,14 @@ void idImage::SetImageFilterAndRepeat() const {
 		qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
 		qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
 		break;
+	case TR_CLAMP_X:
+		qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+		qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT );
+		break;
+	case TR_CLAMP_Y:
+		qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT );
+		qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+		break;
 	default:
 		common->FatalError( "R_CreateImage: bad texture repeat" );
 	}
@@ -515,6 +525,19 @@ There is no way to specify explicit mip map levels
 void idImage::GenerateImage( const byte *pic, int width, int height,
 					   textureFilter_t filterParm, bool allowDownSizeParm,
 					   textureRepeat_t repeatParm, textureDepth_t depthParm ) {
+	if ( !R_ThreadOwnsGLContext() && glConfig.isInitialized ) {
+		byte *copy = NULL;
+		if ( pic ) {
+			copy = (byte *)malloc( width * height * 4 );
+			memcpy( copy, pic, width * height * 4 );
+		}
+		R_RunOnGLThread( [this, copy, width, height, filterParm, allowDownSizeParm, repeatParm, depthParm]() {
+			GenerateImage( copy, width, height, filterParm, allowDownSizeParm, repeatParm, depthParm );
+			free( copy );
+		} );
+		return;
+	}
+
 	bool	preserveBorder;
 	byte		*scaledBuffer;
 	int			scaled_width, scaled_height;
@@ -736,6 +759,19 @@ Generate3DImage
 void idImage::Generate3DImage( const byte *pic, int width, int height, int picDepth,
 					   textureFilter_t filterParm, bool allowDownSizeParm,
 					   textureRepeat_t repeatParm, textureDepth_t minDepthParm ) {
+	if ( !R_ThreadOwnsGLContext() && glConfig.isInitialized ) {
+		byte *copy = NULL;
+		if ( pic ) {
+			copy = (byte *)malloc( width * height * picDepth * 4 );
+			memcpy( copy, pic, width * height * picDepth * 4 );
+		}
+		R_RunOnGLThread( [this, copy, width, height, picDepth, filterParm, allowDownSizeParm, repeatParm, minDepthParm]() {
+			Generate3DImage( copy, width, height, picDepth, filterParm, allowDownSizeParm, repeatParm, minDepthParm );
+			free( copy );
+		} );
+		return;
+	}
+
 	int			scaled_width, scaled_height, scaled_depth;
 
 	PurgeImage();
@@ -853,6 +889,12 @@ void idImage::Generate3DImage( const byte *pic, int width, int height, int picDe
 		qglTexParameterf( GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
 		qglTexParameterf( GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE );
 		break;
+	case TR_CLAMP_X:
+	case TR_CLAMP_Y:
+		qglTexParameterf( GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, repeat == TR_CLAMP_X ? GL_CLAMP_TO_EDGE : GL_REPEAT );
+		qglTexParameterf( GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, repeat == TR_CLAMP_Y ? GL_CLAMP_TO_EDGE : GL_REPEAT );
+		qglTexParameterf( GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_REPEAT );
+		break;
 	default:
 		common->FatalError( "R_CreateImage: bad texture repeat" );
 	}
@@ -872,6 +914,22 @@ Non-square cube sides are not allowed
 void idImage::GenerateCubeImage( const byte *pic[6], int size,
 					   textureFilter_t filterParm, bool allowDownSizeParm,
 					   textureDepth_t depthParm ) {
+	if ( !R_ThreadOwnsGLContext() && glConfig.isInitialized ) {
+		byte *copy = (byte *)malloc( size * size * 4 * 6 );
+		for ( int s = 0; s < 6; s++ ) {
+			memcpy( copy + s * size * size * 4, pic[s], size * size * 4 );
+		}
+		R_RunOnGLThread( [this, copy, size, filterParm, allowDownSizeParm, depthParm]() {
+			const byte *sides[6];
+			for ( int s = 0; s < 6; s++ ) {
+				sides[s] = copy + s * size * size * 4;
+			}
+			GenerateCubeImage( sides, size, filterParm, allowDownSizeParm, depthParm );
+			free( copy );
+		} );
+		return;
+	}
+
 	int			scaled_width, scaled_height;
 	int			width, height;
 	int			i;
@@ -986,37 +1044,40 @@ ImageProgramStringToFileCompressedFileName
 ================
 */
 void idImage::ImageProgramStringToCompressedFileName( const char *imageProg, char *fileName ) const {
-	const char	*s;
-	char	*f;
-
-	strcpy( fileName, "dds/" );
-	f = fileName + strlen( fileName );
-
+	char *f;
+	const char *component = imageProg;
 	int depth = 0;
+	int length = strlen( imageProg );
 
-	// convert all illegal characters to underscores
-	// this could conceivably produce a duplicated mapping, but we aren't going to worry about it
-	for ( s = imageProg ; *s ; s++ ) {
-		if ( *s == '/' || *s == '\\' || *s == '(') {
-			if ( depth < 4 ) {
-				*f = '/';
-				depth ++;
-			} else {
-				*f = ' ';
-			}
-			f++;
-		} else if ( *s == '<' || *s == '>' || *s == ':' || *s == '|' || *s == '"' || *s == '.' ) {
-			*f = '_';
-			f++;
-		} else if ( *s == ' ' && *(f-1) == '/' ) {	// ignore a space right after a slash
-		} else if ( *s == ')' || *s == ',' ) {		// always ignore these
-		} else {
-			*f = *s;
-			f++;
+	strcpy( fileName, "generated/dds/" );
+	f = fileName + strlen( fileName );
+	char *end = fileName + MAX_IMAGE_NAME - 32;
+
+	for ( const char *s = imageProg; *s && s - imageProg < 128 && depth < 4; s++ ) {
+		if ( *s != '/' && *s != '\\' && *s != '(' ) {
+			continue;
 		}
+		while ( component < s && *component == ' ' ) {
+			component++;
+		}
+		for ( const char *c = component; c < s && f < end; c++ ) {
+			if ( *c == ')' || *c == ',' ) {
+				continue;
+			}
+			if ( *c == '<' || *c == '>' || *c == ':' || *c == '|' || *c == '"' || *c == '?' || *c == '*' || *c == ' ' ) {
+				*f++ = '_';
+			} else {
+				*f++ = *c;
+			}
+		}
+		if ( f < end ) {
+			*f++ = '/';
+		}
+		component = s + 1;
+		depth++;
 	}
-	*f++ = 0;
-	strcat( fileName, ".dds" );
+	*f = 0;
+	sprintf( f, "%ub%d.dds", MD5_BlockChecksum( imageProg, length ), length );
 }
 
 /*
@@ -1330,6 +1391,104 @@ bool idImage::ShouldImageBePartialCached() {
 	return true;
 }
 
+static void R_DecodeBC4Block( const byte *block, byte out[16] ) {
+	int palette[8];
+	palette[0] = block[0];
+	palette[1] = block[1];
+	if ( palette[0] > palette[1] ) {
+		for ( int i = 1; i < 7; i++ ) {
+			palette[i+1] = ( ( 7 - i ) * palette[0] + i * palette[1] ) / 7;
+		}
+	} else {
+		for ( int i = 1; i < 5; i++ ) {
+			palette[i+1] = ( ( 5 - i ) * palette[0] + i * palette[1] ) / 5;
+		}
+		palette[6] = 0;
+		palette[7] = 255;
+	}
+	unsigned long long bits = 0;
+	for ( int i = 0; i < 6; i++ ) {
+		bits |= (unsigned long long)block[2+i] << ( 8 * i );
+	}
+	for ( int i = 0; i < 16; i++ ) {
+		out[i] = palette[ ( bits >> ( 3 * i ) ) & 7 ];
+	}
+}
+
+byte *R_ExpandATI2DDS( const byte *data, int len, int &newLen ) {
+	const ddsFileHeader_t *header = (const ddsFileHeader_t *)( data + 4 );
+	int width = LittleInt( header->dwWidth );
+	int height = LittleInt( header->dwHeight );
+	int numMips = ( LittleInt( header->dwFlags ) & DDSF_MIPMAPCOUNT ) ? LittleInt( header->dwMipMapCount ) : 1;
+	if ( numMips < 1 ) {
+		numMips = 1;
+	}
+
+	int total = 0;
+	int w = width, h = height;
+	for ( int i = 0; i < numMips; i++ ) {
+		total += w * h * 4;
+		w = Max( 1, w >> 1 );
+		h = Max( 1, h >> 1 );
+	}
+	int headerSize = 4 + sizeof( ddsFileHeader_t );
+	newLen = headerSize + total;
+	byte *out = (byte *)R_StaticAlloc( newLen );
+	memcpy( out, data, headerSize );
+	ddsFileHeader_t *outHeader = (ddsFileHeader_t *)( out + 4 );
+	outHeader->ddspf.dwFlags = LittleInt( DDSF_RGBA );
+	outHeader->ddspf.dwFourCC = 0;
+	outHeader->ddspf.dwRGBBitCount = LittleInt( 32 );
+	outHeader->ddspf.dwRBitMask = LittleInt( 0x00ff0000 );
+	outHeader->ddspf.dwGBitMask = LittleInt( 0x0000ff00 );
+	outHeader->ddspf.dwBBitMask = LittleInt( 0x000000ff );
+	outHeader->ddspf.dwABitMask = LittleInt( 0xff000000 );
+
+	const byte *src = data + headerSize;
+	const byte *srcEnd = data + len;
+	byte *dst = out + headerSize;
+	w = width;
+	h = height;
+	for ( int mip = 0; mip < numMips; mip++ ) {
+		int bw = ( w + 3 ) / 4;
+		int bh = ( h + 3 ) / 4;
+		for ( int by = 0; by < bh; by++ ) {
+			for ( int bx = 0; bx < bw; bx++ ) {
+				byte red[16], green[16];
+				if ( src + 16 > srcEnd ) {
+					R_StaticFree( out );
+					return NULL;
+				}
+				R_DecodeBC4Block( src, green );
+				R_DecodeBC4Block( src + 8, red );
+				src += 16;
+				for ( int py = 0; py < 4; py++ ) {
+					for ( int px = 0; px < 4; px++ ) {
+						int x = bx * 4 + px;
+						int y = by * 4 + py;
+						if ( x >= w || y >= h ) {
+							continue;
+						}
+						float nx = red[py*4+px] / 127.5f - 1.0f;
+						float ny = green[py*4+px] / 127.5f - 1.0f;
+						float nz = 1.0f - nx * nx - ny * ny;
+						nz = nz > 0.0f ? idMath::Sqrt( nz ) : 0.0f;
+						byte *p = dst + ( y * w + x ) * 4;
+						p[2] = red[py*4+px];
+						p[1] = green[py*4+px];
+						p[0] = idMath::FtoiFast( ( nz + 1.0f ) * 127.5f );
+						p[3] = red[py*4+px];
+					}
+				}
+			}
+		}
+		dst += w * h * 4;
+		w = Max( 1, w >> 1 );
+		h = Max( 1, h >> 1 );
+	}
+	return out;
+}
+
 /*
 ================
 CheckPrecompressedImage
@@ -1349,21 +1508,18 @@ bool idImage::CheckPrecompressedImage( bool fullLoad ) {
 	}
 #endif
 
-	if ( depth == TD_BUMP && globalImages->image_useNormalCompression.GetInteger() != 2 ) {
-		return false;
-	}
-
-	// god i love last minute hacks :-)
-	if ( com_machineSpec.GetInteger() >= 1 && imgName.Icmpn( "lights/", 7 ) == 0 ) {
-		return false;
-	}
-
 	char filename[MAX_IMAGE_NAME];
 	ImageProgramStringToCompressedFileName( imgName, filename );
 
 	// get the file timestamp
 	ID_TIME_T precompTimestamp;
 	fileSystem->ReadFile( filename, NULL, &precompTimestamp );
+	if ( precompTimestamp == FILE_NOT_FOUND_TIMESTAMP ) {
+		idStr lower = imgName;
+		lower.ToLower();
+		ImageProgramStringToCompressedFileName( lower, filename );
+		fileSystem->ReadFile( filename, NULL, &precompTimestamp );
+	}
 
 
 	if ( precompTimestamp == FILE_NOT_FOUND_TIMESTAMP ) {
@@ -1461,6 +1617,17 @@ bool idImage::CheckPrecompressedImage( bool fullLoad ) {
 		}
 	}
 
+	if ( ( ddspf_dwFlags & DDSF_FOURCC ) && ( ddspf_dwFourCC == DDS_MAKEFOURCC( 'A', 'T', 'I', '2' ) || ddspf_dwFourCC == DDS_MAKEFOURCC( 'B', 'C', '5', 'U' ) ) ) {
+		int newLen;
+		byte *expanded = R_ExpandATI2DDS( data, len, newLen );
+		R_StaticFree( data );
+		if ( !expanded ) {
+			return false;
+		}
+		data = expanded;
+		len = newLen;
+	}
+
 	// upload all the levels
 	UploadPrecompressedImage( data, len );
 
@@ -1479,6 +1646,16 @@ has completed
 ===================
 */
 void idImage::UploadPrecompressedImage( byte *data, int len ) {
+	if ( !R_ThreadOwnsGLContext() && glConfig.isInitialized ) {
+		byte *copy = (byte *)malloc( len );
+		memcpy( copy, data, len );
+		R_RunOnGLThread( [this, copy, len]() {
+			UploadPrecompressedImage( copy, len );
+			free( copy );
+		} );
+		return;
+	}
+
 	ddsFileHeader_t	*header = (ddsFileHeader_t *)(data + 4);
 
 	// ( not byte swapping dwReserved1 dwReserved2 )
@@ -1738,6 +1915,11 @@ PurgeImage
 ===============
 */
 void idImage::PurgeImage() {
+	if ( !R_ThreadOwnsGLContext() && glConfig.isInitialized ) {
+		R_RunOnGLThread( [this]() { PurgeImage(); } );
+		return;
+	}
+
 	if ( texnum != TEXTURE_NOT_LOADED ) {
 		qglDeleteTextures( 1, &texnum );	// this should be the ONLY place it is ever called!
 		texnum = TEXTURE_NOT_LOADED;
@@ -2263,6 +2445,12 @@ void idImage::Print() const {
 		break;
 	case TR_CLAMP:
 		common->Printf( "clmp " );
+		break;
+	case TR_CLAMP_X:
+		common->Printf( "clpx " );
+		break;
+	case TR_CLAMP_Y:
+		common->Printf( "clpy " );
 		break;
 	default:
 		common->Printf( "<BAD REPEAT:%i>", repeat );

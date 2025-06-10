@@ -76,6 +76,7 @@ const int SHADERPARM_BEAM_WIDTH		= 11;
 
 const int SHADERPARM_SPRITE_WIDTH		= 8;
 const int SHADERPARM_SPRITE_HEIGHT		= 9;
+const int SHADERPARM_SPRITE_OFFSET		= 10;
 
 const int SHADERPARM_PARTICLE_STOPTIME = 8;	// don't spawn any more particles after this time
 
@@ -85,6 +86,8 @@ const int MAX_RENDERENTITY_GUI		= 3;
 
 typedef bool(*deferredEntityCallback_t)( renderEntity_s *, const renderView_s * );
 
+
+const int ETQW_HIDDEN_MESH_WORDS = 4;
 
 typedef struct renderEntity_s {
 	idRenderModel *			hModel;				// this can only be null if callback is set
@@ -111,6 +114,7 @@ typedef struct renderEntity_s {
 	// security cameras could suppress their model in their subviews if we add a way
 	// of specifying a view number for a remoteRenderMap view
 	int						suppressSurfaceInViewID;
+	unsigned int			etqwHiddenMeshes[ ETQW_HIDDEN_MESH_WORDS ];
 	int						suppressShadowInViewID;
 
 	// world models for the player and weapons will not cast shadows from view weapon
@@ -160,6 +164,13 @@ typedef struct renderEntity_s {
 	int						forceUpdate;			// force an update (NOTE: not a bool to keep this struct a multiple of 4 bytes)
 	int						timeGroup;
 	int						xrayIndex;
+	float					maxVisDist;
+	float					minVisDist;
+	float					visDistFalloff;
+	float					minVisDistFalloff;
+	bool					pushIntoConnectedOutsideAreas;
+	bool					etqwSky;
+	bool					noSunShadow;
 } renderEntity_t;
 
 
@@ -184,6 +195,12 @@ typedef struct renderLight_s {
 
 	bool					pointLight;			// otherwise a projection light (should probably invert the sense of this, because points are way more common)
 	bool					parallel;			// lightCenter gives the direction to the light at infinity
+
+	float					maxVisDist;
+	int						numAreas;
+	int						areas[16];
+	bool					etqwOutsideOnly;
+	bool					etqwInsideOnly;
 	idVec3					lightRadius;		// xyz radius for point lights
 	idVec3					lightCenter;		// offset the lighting direction for shading and
 												// shadows, relative to origin
@@ -274,6 +291,21 @@ typedef enum {
 } portalConnection_t;
 
 
+typedef struct {
+	idVec3					origin;
+	idMat3					axis;
+	byte					color[3];
+	byte					model;
+} etqwStuffInstance_t;
+
+typedef struct {
+	idRenderModel *			models[16];
+	int						numModels;
+	float					distanceScale;
+	const etqwStuffInstance_t *instances;
+	int						numInstances;
+} etqwStuffLayer_t;
+
 class idRenderWorld {
 public:
 	virtual					~idRenderWorld() {};
@@ -287,6 +319,10 @@ public:
 	// entityDefs and lightDefs are added to a given world to determine
 	// what will be drawn for a rendered scene.  Most update work is defered
 	// until it is determined that it is actually needed for a given view.
+	virtual void			SetEtqwStuff( const etqwStuffLayer_t *layers, int numLayers ) = 0;
+	virtual bool			EtqwPointIsOutside( const idVec3 &point ) = 0;
+	virtual void			FloodAmbientCube( const idVec3 &origin, int cube ) = 0;
+
 	virtual	qhandle_t		AddEntityDef( const renderEntity_t *re ) = 0;
 	virtual	void			UpdateEntityDef( qhandle_t entityHandle, const renderEntity_t *re ) = 0;
 	virtual	void			FreeEntityDef( qhandle_t entityHandle ) = 0;
@@ -312,6 +348,7 @@ public:
 	// The decals are depth faded from the winding plane to a certain distance infront of the
 	// winding plane and the same distance from the projection origin towards the winding.
 	virtual void			ProjectDecalOntoWorld( const idFixedWinding &winding, const idVec3 &projectionOrigin, const bool parallel, const float fadeDepth, const idMaterial *material, const int startTime ) = 0;
+	virtual void			ProjectDecalTriangles( const idFixedWinding &winding, const idVec3 &projectionOrigin, const bool parallel, const idMaterial *material, idList<idDrawVert> &verts, idList<int> &indexes ) = 0;
 
 	// Creates decals on static models.
 	virtual void			ProjectDecal( qhandle_t entityHandle, const idFixedWinding &winding, const idVec3 &projectionOrigin, const bool parallel, const float fadeDepth, const idMaterial *material, const int startTime ) = 0;
@@ -332,6 +369,7 @@ public:
 	// may render composite textures for gui console screens and light projections
 	// It would also be acceptable to render a scene multiple times, for "rear view mirrors", etc
 	virtual void			RenderScene( const renderView_t *renderView ) = 0;
+	virtual void			SetupMatrices( const renderView_t *renderView, float *projectionMatrix, float *modelViewMatrix ) = 0;
 
 	//-------------- Portal Area Information -----------------
 
@@ -352,6 +390,7 @@ public:
 	// returns true only if a chain of portals without the given connection bits set
 	// exists between the two areas (a door doesn't separate them, etc)
 	virtual	bool			AreasAreConnected( int areaNum1, int areaNum2, portalConnection_t connection ) = 0;
+	virtual void			EtqwFloodAreas( int areaNum, int blockFlags, idList<int> &areas ) const = 0;
 
 	// returns the number of portal areas in a map, so game code can build information
 	// tables for the different areas

@@ -804,6 +804,19 @@ void idSoundWorldLocal::ResolveOrigin( const int stackDepth, const soundPortalTr
 		return;
 	}
 
+	if ( stackDepth == 0 ) {
+		resolveAreaDist.SetNum( rw->NumAreas(), false );
+		for ( int i = 0; i < resolveAreaDist.Num(); i++ ) {
+			resolveAreaDist[i] = idMath::INFINITY;
+		}
+	}
+	if ( soundArea >= 0 && soundArea < resolveAreaDist.Num() ) {
+		if ( dist >= resolveAreaDist[soundArea] ) {
+			return;
+		}
+		resolveAreaDist[soundArea] = dist;
+	}
+
 	if ( soundArea == listenerArea ) {
 		float	fullDist = dist + (soundOrigin - listenerQU).LengthFast();
 		if ( fullDist < def->distance ) {
@@ -1864,7 +1877,7 @@ void idSoundWorldLocal::AddChannelContribution( idSoundEmitterLocal *sound, idSo
 			alSourcef( chan->openalSource, AL_REFERENCE_DISTANCE, mind );
 			alSourcef( chan->openalSource, AL_MAX_DISTANCE, maxd );
 #endif
-			alSourcef( chan->openalSource, AL_PITCH, ( slowmoActive && !chan->disallowSlow ) ? ( slowmoSpeed ) : ( 1.0f ) );
+			alSourcef( chan->openalSource, AL_PITCH, ( ( slowmoActive && !chan->disallowSlow ) ? ( slowmoSpeed ) : ( 1.0f ) ) * chan->pitchShift );
 
 			if (idSoundSystemLocal::useEFXReverb) {
 				if (enviroSuitActive) {

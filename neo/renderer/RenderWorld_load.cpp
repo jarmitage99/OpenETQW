@@ -39,6 +39,13 @@ idRenderWorldLocal::FreeWorld
 ================
 */
 void idRenderWorldLocal::FreeWorld() {
+	R_MOC_FreeOccluders();
+	etqwAreaAmbientCube.Clear();
+	etqwAreaGroup.Clear();
+	etqwAreaOutside.Clear();
+	R_ETQW_FreeStuff( this );
+	R_ETQW_SunShadowWorldFreed( this );
+
 	int i;
 
 	// this will free all the lightDefs and entityDefs
@@ -518,6 +525,27 @@ bool idRenderWorldLocal::InitFromMap( const char *name ) {
 
 	FreeWorld();
 
+	if ( currentTimeStamp == FILE_NOT_FOUND_TIMESTAMP ) {
+		idStr binaryName = name;
+		binaryName.SetFileExtension( "procb" );
+		if ( fileSystem->ReadFile( binaryName, NULL, &currentTimeStamp ) > 0 ) {
+			mapName = name;
+			mapTimeStamp = currentTimeStamp;
+			if ( !LoadBinaryProc( binaryName ) ) {
+				FreeWorld();
+				ClearWorld();
+				return false;
+			}
+			if ( !numPortalAreas ) {
+				ClearWorld();
+			}
+			CommonChildrenArea_r( &areaNodes[0] );
+			AddWorldModelEntities();
+			ClearPortalStates();
+			return true;
+		}
+	}
+
 	src = new idLexer( filename, LEXFL_NOSTRINGCONCAT | LEXFL_NODOLLARPRECOMPILE );
 	if ( !src->IsLoaded() ) {
 		common->Printf( "idRenderWorldLocal::InitFromMap: %s not found\n", filename.c_str() );
@@ -649,6 +677,8 @@ void idRenderWorldLocal::AddWorldModelEntities() {
 		def->world = this;
 
 		def->parms.hModel = renderModelManager->FindModel( va("_area%i", i ) );
+		def->ambientArea = i;
+		def->etqwInside = !EtqwAreaIsOutside( i );
 		if ( def->parms.hModel->IsDefaultModel() || !def->parms.hModel->IsStaticWorldModel() ) {
 			common->Error( "idRenderWorldLocal::InitFromMap: bad area model lookup" );
 		}
@@ -660,6 +690,16 @@ void idRenderWorldLocal::AddWorldModelEntities() {
 
 			if ( ( surf->shader->GetName() ==  idStr( "textures/smf/portal_sky" ) ) || ( surf->shader->GetName() == idStr( "textures/editor/portal_sky" ) ) ) { 
 				def->needsPortalSky = true;
+			}
+
+			if ( surf->shader->HasEtqwMegaTextureStage() ) {
+				for ( int s = 0; s < surf->shader->GetNumStages(); s++ ) {
+					const shaderStage_t *stage = surf->shader->GetStage( s );
+					if ( stage->newStage && stage->newStage->etqwMegaTexture && stage->texture.image ) {
+						R_EtqwMegaClip_Preload( stage->texture.image );
+						break;
+					}
+				}
 			}
 		}
 

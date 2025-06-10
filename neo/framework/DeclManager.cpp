@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "idlib/containers/HashIndex.h"
 #include "idlib/hashing/MD5.h"
 #include "idlib/BitMsg.h"
+#include "idlib/Parser.h"
 #include "framework/FileSystem.h"
 #include "framework/CVarSystem.h"
 #include "framework/DeclAF.h"
@@ -44,6 +45,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "sound/sound.h"
 
 #include "framework/DeclManager.h"
+#include "framework/DeclBinary.h"
+#include "framework/DeclTemplate.h"
 
 /*
 
@@ -176,9 +179,11 @@ public:
 
 	void						Reload( bool force );
 	int							LoadAndParse();
+	int							LoadAndParseBinary();
 
 public:
 	idStr						fileName;
+	idStr						binaryFileName;
 	declType_t					defaultType;
 
 	ID_TIME_T						timestamp;
@@ -200,6 +205,7 @@ public:
 	virtual void				EndLevelLoad();
 	virtual void				RegisterDeclType( const char *typeName, declType_t type, idDecl *(*allocator)( void ) );
 	virtual void				RegisterDeclFolder( const char *folder, const char *extension, declType_t defaultType );
+	void						NoteUnknownBinaryType( const char *typeName );
 	virtual int					GetChecksum( void ) const;
 	virtual int					GetNumDeclTypes( void ) const;
 	virtual int					GetNumDecls( declType_t type );
@@ -592,6 +598,9 @@ ForceReload will cause it to reload even if the timestamp hasn't changed
 ================
 */
 void idDeclFile::Reload( bool force ) {
+	if ( binaryFileName.Length() && !force ) {
+		return;
+	}
 	// check for an unchanged timestamp
 	if ( !force && timestamp != 0 ) {
 		ID_TIME_T	testTimeStamp;
@@ -615,7 +624,39 @@ This is used during both the initial load, and any reloads
 */
 int c_savedMemory = 0;
 
+static void DeclFile_Preprocess( const char *buffer, int length, const char *fileName, idStr &out ) {
+	idParser parser( DECL_LEXER_FLAGS & ~LEXFL_ALLOWPATHNAMES );
+	parser.LoadMemory( buffer, length, fileName );
+	idToken token;
+	int prevType = -1;
+	while ( parser.ReadToken( &token ) ) {
+		if ( prevType != -1 ) {
+			if ( token.linesCrossed > 0 ) {
+				out.Append( '\n' );
+			} else if ( token.WhiteSpaceBeforeToken() || ( token.type != TT_PUNCTUATION && prevType != TT_PUNCTUATION ) ) {
+				out.Append( ' ' );
+			}
+		}
+		if ( token.type == TT_STRING ) {
+			out.Append( '\"' );
+			out.Append( token );
+			out.Append( '\"' );
+		} else if ( token.type == TT_LITERAL ) {
+			out.Append( '\'' );
+			out.Append( token );
+			out.Append( '\'' );
+		} else {
+			out.Append( token );
+		}
+		prevType = token.type;
+	}
+}
+
 int idDeclFile::LoadAndParse() {
+	if ( binaryFileName.Length() ) {
+		return LoadAndParseBinary();
+	}
+
 	int			i, numTypes;
 	idLexer		src;
 	idToken		token;
@@ -635,6 +676,15 @@ int idDeclFile::LoadAndParse() {
 		return 0;
 	}
 
+	if ( strstr( buffer, "#include" ) != NULL || strstr( buffer, "$template" ) != NULL ) {
+		idStr expanded;
+		DeclFile_Preprocess( buffer, length, fileName, expanded );
+		Mem_Free( buffer );
+		length = expanded.Length();
+		buffer = (char *)Mem_Alloc( length + 1 );
+		memcpy( buffer, expanded.c_str(), length + 1 );
+	}
+
 	if ( !src.LoadMemory( buffer, length, fileName ) ) {
 		common->Error( "Couldn't parse %s", fileName.c_str() );
 		Mem_Free( buffer );
@@ -652,6 +702,8 @@ int idDeclFile::LoadAndParse() {
 
 	fileSize = length;
 
+	bool firstToken = true;
+
 	// scan through, identifying each individual declaration
 	while( 1 ) {
 
@@ -662,6 +714,11 @@ int idDeclFile::LoadAndParse() {
 		if ( !src.ReadToken( &token ) ) {
 			break;
 		}
+
+		if ( firstToken && token.Icmp( "windowDef" ) == 0 ) {
+			break;
+		}
+		firstToken = false;
 
 		declType_t identifiedType = DECL_MAX_TYPES;
 
@@ -789,6 +846,110 @@ int idDeclFile::LoadAndParse() {
 	return checksum;
 }
 
+static void DumpDeclBinary_f( const idCmdArgs &args );
+static void ParseAllDecls_f( const idCmdArgs &args );
+static void DumpAllDeclBinary_f( const idCmdArgs &args );
+
+static void PreprocessDecl_f( const idCmdArgs &args ) {
+	if ( args.Argc() < 3 ) {
+		common->Printf( "usage: preprocessDecl <decl file> <outfile>\n" );
+		return;
+	}
+	char *buffer = NULL;
+	int length = fileSystem->ReadFile( args.Argv( 1 ), (void **)&buffer );
+	if ( length < 0 ) {
+		common->Printf( "couldn't read %s\n", args.Argv( 1 ) );
+		return;
+	}
+	idStr out;
+	DeclFile_Preprocess( buffer, length, args.Argv( 1 ), out );
+	fileSystem->FreeFile( buffer );
+	fileSystem->WriteFile( args.Argv( 2 ), out.c_str(), out.Length(), "fs_savepath" );
+}
+
+int idDeclFile::LoadAndParseBinary() {
+	idList<declBinaryEntry_t> entries;
+
+	common->DPrintf( "...loading binary '%s'\n", binaryFileName.c_str() );
+	if ( !DeclBinary_LoadFile( binaryFileName, entries, checksum ) ) {
+		return 0;
+	}
+
+	for ( idDeclLocal *decl = decls; decl; decl = decl->nextInFile ) {
+		decl->redefinedInReload = false;
+	}
+
+	fileSize = 0;
+	for ( int e = 0; e < entries.Num(); e++ ) {
+		declBinaryEntry_t &entry = entries[e];
+
+		declType_t identifiedType = DECL_MAX_TYPES;
+		int numTypes = declManagerLocal.GetNumDeclTypes();
+		for ( int i = 0; i < numTypes; i++ ) {
+			idDeclType *typeInfo = declManagerLocal.GetDeclType( i );
+			if ( typeInfo && typeInfo->typeName.Icmp( entry.type ) == 0 ) {
+				identifiedType = (declType_t) typeInfo->type;
+				break;
+			}
+		}
+		if ( identifiedType == DECL_MAX_TYPES ) {
+			declManagerLocal.NoteUnknownBinaryType( entry.type );
+			continue;
+		}
+
+		idStr text;
+		const char *body = entry.text.c_str();
+		while ( *body == ' ' || *body == '\n' || *body == '\t' || *body == '\r' ) {
+			body++;
+		}
+		if ( *body == '{' ) {
+			text = entry.type + " " + entry.name + " " + body;
+		} else {
+			text = body;
+		}
+
+		idDeclLocal *newDecl = declManagerLocal.FindTypeWithoutParsing( identifiedType, entry.name, false );
+		bool reparse = false;
+		if ( newDecl ) {
+			if ( newDecl->sourceFile != this || newDecl->redefinedInReload ) {
+				continue;
+			}
+			if ( newDecl->declState != DS_UNPARSED ) {
+				reparse = true;
+			}
+		} else {
+			newDecl = declManagerLocal.FindTypeWithoutParsing( identifiedType, entry.name, true );
+			newDecl->nextInFile = this->decls;
+			this->decls = newDecl;
+		}
+
+		newDecl->redefinedInReload = true;
+		if ( newDecl->textSource ) {
+			Mem_Free( newDecl->textSource );
+			newDecl->textSource = NULL;
+		}
+		newDecl->SetTextLocal( text.c_str(), text.Length() );
+		newDecl->sourceFile = this;
+		newDecl->sourceTextOffset = 0;
+		newDecl->sourceTextLength = 0;
+		newDecl->sourceLine = 0;
+		newDecl->declState = DS_UNPARSED;
+		fileSize += text.Length();
+
+		if ( reparse ) {
+			newDecl->ParseLocal();
+		}
+	}
+
+	for ( idDeclLocal *decl = decls ; decl ; decl = decl->nextInFile ) {
+		if ( decl->redefinedInReload == false ) {
+			decl->MakeDefault();
+		}
+	}
+
+	return checksum;
+}
+
 /*
 ====================================================================================
 
@@ -818,6 +979,8 @@ void idDeclManagerLocal::Init( void ) {
 	ClearHuffmanFrequencies();
 #endif
 
+	DeclBinary_Init();
+
 	// decls used throughout the engine
 	RegisterDeclType( "table",				DECL_TABLE,			idDeclAllocator<idDeclTable> );
 	RegisterDeclType( "material",			DECL_MATERIAL,		idDeclAllocator<idMaterial> );
@@ -833,16 +996,24 @@ void idDeclManagerLocal::Init( void ) {
 	RegisterDeclType( "email",				DECL_EMAIL,			idDeclAllocator<idDeclEmail> );
 	RegisterDeclType( "video",				DECL_VIDEO,			idDeclAllocator<idDeclVideo> );
 	RegisterDeclType( "audio",				DECL_AUDIO,			idDeclAllocator<idDeclAudio> );
+	RegisterDeclType( "template",			DECL_TEMPLATE,		idDeclAllocator<idDeclTemplate> );
+
+	RegisterDeclFolder( "templates",		".template",		DECL_TEMPLATE );
 
 	RegisterDeclFolder( "materials",		".mtr",				DECL_MATERIAL );
 	RegisterDeclFolder( "skins",			".skin",			DECL_SKIN );
 	RegisterDeclFolder( "sound",			".sndshd",			DECL_SOUND );
+	RegisterDeclFolder( "sounds",			".sndshd",			DECL_SOUND );
 
 	// add console commands
 	cmdSystem->AddCommand( "listDecls", ListDecls_f, CMD_FL_SYSTEM, "lists all decls" );
 
 	cmdSystem->AddCommand( "reloadDecls", ReloadDecls_f, CMD_FL_SYSTEM, "reloads decls" );
 	cmdSystem->AddCommand( "touch", TouchDecl_f, CMD_FL_SYSTEM, "touches a decl" );
+	cmdSystem->AddCommand( "dumpAllDeclb", DumpAllDeclBinary_f, CMD_FL_SYSTEM, "writes the text of all ETQW binary decls to declsrc/" );
+	cmdSystem->AddCommand( "parseAllDecls", ParseAllDecls_f, CMD_FL_SYSTEM, "parses every decl of a type" );
+	cmdSystem->AddCommand( "dumpDeclb", DumpDeclBinary_f, CMD_FL_SYSTEM, "prints the decoded text of an ETQW binary decl file" );
+	cmdSystem->AddCommand( "preprocessDecl", PreprocessDecl_f, CMD_FL_SYSTEM, "writes a text decl file after the preprocessor (includes, defines, templates)" );
 
 	cmdSystem->AddCommand( "listTables", idListDecls_f<DECL_TABLE>, CMD_FL_SYSTEM, "lists tables", idCmdSystem::ArgCompletion_String<listDeclStrings> );
 	cmdSystem->AddCommand( "listMaterials", idListDecls_f<DECL_MATERIAL>, CMD_FL_SYSTEM, "lists materials", idCmdSystem::ArgCompletion_String<listDeclStrings> );
@@ -1033,6 +1204,127 @@ void idDeclManagerLocal::RegisterDeclFolder( const char *folder, const char *ext
 	}
 
 	fileSystem->FreeFileList( fileList );
+
+	if ( DeclBinary_IsAvailable() ) {
+		idStr binaryFolder = "generated/declb/" + declFolder->folder;
+		idStr binaryExt = declFolder->extension + "b";
+		fileList = fileSystem->ListFilesTree( binaryFolder, binaryExt, true );
+		for ( i = 0; i < fileList->GetNumFiles(); i++ ) {
+			idStr binaryName = fileList->GetFile( i );
+			if ( binaryName.Icmpn( "generated/declb/", 16 ) != 0 ) {
+				binaryName = binaryFolder + "/" + binaryName;
+			}
+			fileName = binaryName.c_str() + 16;
+			fileName.SetFileExtension( declFolder->extension );
+
+			for ( j = 0; j < loadedFiles.Num(); j++ ) {
+				if ( fileName.Icmp( loadedFiles[j]->fileName ) == 0 ) {
+					break;
+				}
+			}
+			if ( j < loadedFiles.Num() ) {
+				if ( loadedFiles[j]->binaryFileName.Length() == 0 ) {
+					continue;
+				}
+				df = loadedFiles[j];
+			} else {
+				df = new idDeclFile( fileName, defaultType );
+				if ( fileSystem->ReadFile( fileName, NULL ) < 0 ) {
+					df->binaryFileName = binaryName;
+				}
+				loadedFiles.Append( df );
+			}
+			df->LoadAndParse();
+		}
+		fileSystem->FreeFileList( fileList );
+	}
+}
+
+static void DumpDeclBinary_f( const idCmdArgs &args ) {
+	if ( args.Argc() < 2 ) {
+		common->Printf( "usage: dumpDeclb <generated/declb/file> [outfile]\n" );
+		return;
+	}
+	idList<declBinaryEntry_t> entries;
+	int checksum;
+	extern bool declBinaryDebugTokens;
+	declBinaryDebugTokens = args.Argc() > 3;
+	bool loaded = DeclBinary_LoadFile( args.Argv( 1 ), entries, checksum );
+	declBinaryDebugTokens = false;
+	if ( !loaded ) {
+		common->Printf( "failed to load %s\n", args.Argv( 1 ) );
+		return;
+	}
+	idStr out;
+	for ( int i = 0; i < entries.Num(); i++ ) {
+		out += va( "// %s %s\n", entries[i].type.c_str(), entries[i].name.c_str() );
+		out += entries[i].text;
+		out += "\n\n";
+	}
+	if ( args.Argc() > 2 ) {
+		fileSystem->WriteFile( args.Argv( 2 ), out.c_str(), out.Length(), "fs_savepath" );
+	} else {
+		common->Printf( "%s", out.c_str() );
+	}
+}
+
+static void DumpAllDeclBinary_f( const idCmdArgs &args ) {
+	idFileList *list = fileSystem->ListFilesTree( "generated/declb", "", true );
+	int num = 0;
+	for ( int i = 0; i < list->GetNumFiles(); i++ ) {
+		idStr name = list->GetFile( i );
+		if ( name.Icmpn( "generated/declb/", 16 ) != 0 ) {
+			name = "generated/declb/" + name;
+		}
+		if ( name.Find( "globaltokens" ) >= 0 ) {
+			continue;
+		}
+		idList<declBinaryEntry_t> entries;
+		int checksum;
+		if ( !DeclBinary_LoadFile( name, entries, checksum ) ) {
+			continue;
+		}
+		idStr out;
+		for ( int j = 0; j < entries.Num(); j++ ) {
+			out += entries[j].text;
+			out += "\n\n";
+		}
+		idStr outName = "declsrc/" + idStr( name.c_str() + 16 );
+		outName.StripTrailing( 'b' );
+		fileSystem->WriteFile( outName, out.c_str(), out.Length(), "fs_savepath" );
+		num++;
+	}
+	fileSystem->FreeFileList( list );
+	common->Printf( "dumped %d binary decl files\n", num );
+}
+
+static void ParseAllDecls_f( const idCmdArgs &args ) {
+	if ( args.Argc() < 2 ) {
+		common->Printf( "usage: parseAllDecls <type>\n" );
+		return;
+	}
+	declType_t type = declManager->GetDeclTypeFromName( args.Argv( 1 ) );
+	if ( type == DECL_MAX_TYPES ) {
+		common->Printf( "unknown decl type '%s'\n", args.Argv( 1 ) );
+		return;
+	}
+	int num = declManager->GetNumDecls( type );
+	int defaulted = 0;
+	for ( int i = 0; i < num; i++ ) {
+		const idDecl *decl = declManager->DeclByIndex( type, i, true );
+		if ( decl->IsImplicit() || decl->GetState() == DS_DEFAULTED ) {
+			defaulted++;
+		}
+	}
+	common->Printf( "parsed %d decls, %d defaulted or implicit\n", num, defaulted );
+}
+
+void idDeclManagerLocal::NoteUnknownBinaryType( const char *typeName ) {
+	static idStrList reported;
+	if ( reported.FindIndex( typeName ) < 0 ) {
+		reported.Append( typeName );
+		common->DPrintf( "binary decls: skipping unsupported decl type '%s'\n", typeName );
+	}
 }
 
 /*
@@ -1936,10 +2228,12 @@ void idDeclLocal::SetTextLocal( const char *text, const int length ) {
 
 #ifdef USE_COMPRESSED_DECLS
 	int maxBytesPerCode = ( maxHuffmanBits + 7 ) >> 3;
-	byte *compressed = (byte *)_alloca( length * maxBytesPerCode );
+	bool onStack;
+	byte *compressed = (byte *)Mem_MallocA( length * maxBytesPerCode, onStack );
 	compressedLength = HuffmanCompressText( text, length, compressed, length * maxBytesPerCode );
 	textSource = (char *)Mem_Alloc( compressedLength );
 	memcpy( textSource, compressed, compressedLength );
+	Mem_FreeA( compressed, onStack );
 #else
 	compressedLength = length;
 	textSource = (char *) Mem_Alloc( length + 1 );
@@ -2202,9 +2496,19 @@ void idDeclLocal::ParseLocal( void ) {
 	declState = DS_PARSED;
 
 	// parse
-	char *declText = (char *) _alloca( ( GetTextLength() + 1 ) * sizeof( char ) );
+	char *declText = (char *) Mem_Alloc( ( GetTextLength() + 1 ) * sizeof( char ) );
 	GetText( declText );
-	self->Parse( declText, GetTextLength() );
+	idStr expanded;
+	if ( type != DECL_TEMPLATE && idStr::FindText( declText, "useTemplate", false ) >= 0 ) {
+		if ( DeclTemplate_Expand( name, declText, expanded ) ) {
+			self->Parse( expanded.c_str(), expanded.Length() );
+		} else {
+			MakeDefault();
+		}
+	} else {
+		self->Parse( declText, GetTextLength() );
+	}
+	Mem_Free( declText );
 
 	// free generated text
 	if ( generatedDefaultText ) {

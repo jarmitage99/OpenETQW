@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #define __LEXER_H__
 
 #include "idlib/Token.h"
+#include "idlib/containers/List.h"
 
 /*
 ===============================================================================
@@ -62,7 +63,8 @@ typedef enum {
 	LEXFL_ALLOWFLOATEXCEPTIONS			= BIT(10),	// allow float exceptions like 1.#INF or 1.#IND to be parsed
 	LEXFL_ALLOWMULTICHARLITERALS		= BIT(11),	// allow multi character literals
 	LEXFL_ALLOWBACKSLASHSTRINGCONCAT	= BIT(12),	// allow multiple strings seperated by '\' to be concatenated
-	LEXFL_ONLYSTRINGS					= BIT(13)	// parse as whitespace deliminated strings (quoted strings keep quotes)
+	LEXFL_ONLYSTRINGS					= BIT(13),	// parse as whitespace deliminated strings (quoted strings keep quotes)
+	LEXFL_NOEMITSTRINGESCAPECHARS		= BIT(14)
 } lexerFlags_t;
 
 // punctuation ids
@@ -136,6 +138,8 @@ typedef struct punctuation_s
 } punctuation_t;
 
 
+class idTokenCache;
+
 class idLexer {
 
 	friend class idParser;
@@ -154,6 +158,7 @@ public:
 					// so source strings extracted from a file can still refer to proper line numbers in the file
 					// NOTE: the ptr is expected to point at a valid C string: ptr[length] == '\0'
 	int				LoadMemory( const char *ptr, int length, const char *name, int startLine = 1 );
+	int				LoadTokenStream( const idList<unsigned short>& indices, const idTokenCache& tokens, const char *name );
 					// free the script
 	void			FreeSource( void );
 					// returns true if a script is loaded
@@ -265,6 +270,10 @@ private:
 	idToken			token;					// available token
 	idLexer *		next;					// next script in a chain
 	bool			hadError;				// set by idLexer::Error, even if the error is supressed
+	idList<idToken>	unreadStack;
+	const idList<unsigned short>* streamIndices = NULL;
+	const idTokenCache* streamTokens = NULL;
+	int				streamPos = 0;
 
 	static char		baseFolder[ 256 ];		// base folder to load files from
 

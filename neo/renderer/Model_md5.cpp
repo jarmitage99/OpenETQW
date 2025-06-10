@@ -247,6 +247,70 @@ void idMD5Mesh::ParseMesh( idLexer &parser, int numJoints, const idJointMat *joi
 	Mem_FreeA( verts, onStack );
 }
 
+void idMD5Mesh::InitFromBinary( const char *materialName, const idList<idDrawVert> &verts, const idList<int> &weightJoints, const idList<float> &weightValues,
+							   const idList<int> &indexes, const idJointMat *invBindPose, const idJointMat *bindPose ) {
+	shader = declManager->FindMaterial( materialName );
+
+	const int numVerts = verts.Num();
+	texCoords.SetNum( numVerts );
+	colors.SetNum( numVerts );
+
+	numWeights = 0;
+	for ( int i = 0; i < numVerts; i++ ) {
+		int n = 0;
+		for ( int j = 0; j < 4; j++ ) {
+			if ( weightValues[i*4+j] > 0.0f ) {
+				n++;
+			}
+		}
+		numWeights += Max( n, 1 );
+	}
+
+	scaledWeights = (idVec4 *) Mem_Alloc16( numWeights * sizeof( scaledWeights[0] ) );
+	weightIndex = (int *) Mem_Alloc16( numWeights * 2 * sizeof( weightIndex[0] ) );
+	memset( weightIndex, 0, numWeights * 2 * sizeof( weightIndex[0] ) );
+
+	int count = 0;
+	for ( int i = 0; i < numVerts; i++ ) {
+		texCoords[i] = verts[i].st;
+		memcpy( &colors[i], verts[i].color, sizeof( colors[i] ) );
+		const idVec3 &xyz = verts[i].xyz;
+		bool any = false;
+		for ( int j = 0; j < 4; j++ ) {
+			float w = weightValues[i*4+j];
+			if ( w <= 0.0f && ( any || j < 3 ) ) {
+				continue;
+			}
+			int joint = weightJoints[i*4+j];
+			const float *m = invBindPose[joint].ToFloatPtr();
+			idVec3 offset( m[0] * xyz.x + m[1] * xyz.y + m[2] * xyz.z + m[3],
+						   m[4] * xyz.x + m[5] * xyz.y + m[6] * xyz.z + m[7],
+						   m[8] * xyz.x + m[9] * xyz.y + m[10] * xyz.z + m[11] );
+			if ( w <= 0.0f ) {
+				w = 1.0f;
+			}
+			scaledWeights[count].ToVec3() = offset * w;
+			scaledWeights[count].w = w;
+			weightIndex[count * 2 + 0] = joint * sizeof( idJointMat );
+			count++;
+			any = true;
+		}
+		weightIndex[count * 2 - 1] = 1;
+	}
+	numWeights = count;
+	numTris = indexes.Num() / 3;
+
+	bool onStack;
+	idDrawVert *baseVerts = (idDrawVert *)Mem_MallocA( numVerts * sizeof( idDrawVert ), onStack );
+	for ( int i = 0; i < numVerts; i++ ) {
+		baseVerts[i].Clear();
+		baseVerts[i].st = texCoords[i];
+	}
+	TransformVerts( baseVerts, bindPose );
+	deformInfo = R_BuildDeformInfo( numVerts, baseVerts, indexes.Num(), indexes.Ptr(), shader->UseUnsmoothedTangents() );
+	Mem_FreeA( baseVerts, onStack );
+}
+
 /*
 ====================
 idMD5Mesh::TransformVerts
@@ -331,6 +395,9 @@ void idMD5Mesh::UpdateSurface( const struct renderEntity_s *ent, const idJointMa
 		for ( i = 0; i < deformInfo->numSourceVerts; i++ ) {
 			tri->verts[i].Clear();
 			tri->verts[i].st = texCoords[i];
+			if ( i < colors.Num() ) {
+				memcpy( tri->verts[i].color, &colors[i], sizeof( colors[i] ) );
+			}
 		}
 	}
 
@@ -495,6 +562,282 @@ void idRenderModelMD5::InitFromFile( const char *fileName ) {
 	LoadModel();
 }
 
+bool idRenderModelMD5::LoadBinaryModel( const char *fileName ) {
+	byte *buffer;
+	int length = fileSystem->ReadFile( fileName, (void **)&buffer, &timeStamp );
+	if ( length <= 0 ) {
+		return false;
+	}
+
+	const byte *p = buffer;
+	const byte *end = buffer + length;
+	bool ok = true;
+
+#define MD5B_NEED( n )	if ( p + ( n ) > end ) { ok = false; break; }
+#define MD5B_INT( v )	MD5B_NEED( 4 ) memcpy( &v, p, 4 ); v = LittleInt( v ); p += 4;
+#define MD5B_FLOAT( v )	MD5B_NEED( 4 ) memcpy( &v, p, 4 ); v = LittleFloat( v ); p += 4;
+#define MD5B_STR( s )	{ int _l; MD5B_INT( _l ) if ( _l < 0 ) { ok = false; break; } MD5B_NEED( _l ) s.Clear(); s.Append( (const char *)p, _l ); p += _l; }
+
+	idList<idJointMat>	invBindPose;
+	idList<idJointMat>	bindPose;
+	idList<idStr>		groupMaterials;
+	idList<idList<idDrawVert> >	groupVerts;
+	idList<idList<int> >		groupWeightJoints;
+	idList<idList<float> >		groupWeightValues;
+	idList<idList<int> >		groupIndexes;
+	idList<int>			groupNoAnimate;
+	idList<idStr>		groupNames;
+	const bool splitMeshes = idStr::FindText( fileName, "/vehicles/", false ) >= 0;
+
+	do {
+		int version, numLods, numJoints;
+		MD5B_INT( version )
+		MD5B_INT( numLods )
+		MD5B_INT( numJoints )
+		if ( version != 1 || numLods < 1 || numJoints < 1 || numJoints > 4096 ) {
+			ok = false;
+			break;
+		}
+
+		joints.SetGranularity( 1 );
+		joints.SetNum( numJoints );
+		defaultPose.SetGranularity( 1 );
+		defaultPose.SetNum( numJoints );
+		invBindPose.SetNum( numJoints );
+		bindPose.SetNum( numJoints );
+		for ( int i = 0; i < numJoints && ok; i++ ) {
+			int parent;
+			MD5B_STR( joints[i].name )
+			MD5B_INT( parent )
+			idJointQuat &pose = defaultPose[i];
+			MD5B_FLOAT( pose.q.x )
+			MD5B_FLOAT( pose.q.y )
+			MD5B_FLOAT( pose.q.z )
+			MD5B_FLOAT( pose.q.w )
+			MD5B_FLOAT( pose.t.x )
+			MD5B_FLOAT( pose.t.y )
+			MD5B_FLOAT( pose.t.z )
+			p += 4;
+			float *m = invBindPose[i].ToFloatPtr();
+			for ( int j = 0; j < 12; j++ ) {
+				MD5B_FLOAT( m[j] )
+			}
+			joints[i].parent = ( parent >= 0 && parent < i ) ? &joints[parent] : NULL;
+
+			idMat3 r( m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10] );
+			idVec3 t( m[3], m[7], m[11] );
+			idMat3 rt = r.Transpose();
+			idVec3 origin = -( rt * t );
+			float *b = bindPose[i].ToFloatPtr();
+			b[0] = rt[0][0]; b[1] = rt[0][1]; b[2] = rt[0][2]; b[3] = origin.x;
+			b[4] = rt[1][0]; b[5] = rt[1][1]; b[6] = rt[1][2]; b[7] = origin.y;
+			b[8] = rt[2][0]; b[9] = rt[2][1]; b[10] = rt[2][2]; b[11] = origin.z;
+		}
+		if ( !ok ) {
+			break;
+		}
+
+		for ( int lod = 0; lod < numLods && ok; lod++ ) {
+			int numMeshes;
+			MD5B_INT( numMeshes )
+			for ( int mesh = 0; mesh < numMeshes && ok; mesh++ ) {
+				idStr meshName, materialName;
+				int meshIndex, lodZero, surfaceNum, numMD5Verts, numVerts, numTris, numIndexes;
+				MD5B_STR( meshName )
+				MD5B_INT( meshIndex )
+				MD5B_INT( lodZero )
+				MD5B_INT( surfaceNum )
+				MD5B_INT( numMD5Verts )
+				MD5B_NEED( 3 )
+				bool noAnimate = p[0] != 0;
+				bool deferred = p[1] != 0;
+				bool singleWeight = p[2] != 0;
+				p += 3;
+				MD5B_STR( materialName )
+				MD5B_INT( numVerts )
+				MD5B_INT( numTris )
+				MD5B_INT( numIndexes )
+				if ( numIndexes < 0 || numVerts < 0 ) {
+					ok = false;
+					break;
+				}
+				MD5B_NEED( numIndexes * 2 )
+				idList<int> indexes;
+				indexes.SetNum( numIndexes );
+				for ( int i = 0; i < numIndexes; i++ ) {
+					indexes[i] = p[0] | ( p[1] << 8 );
+					p += 2;
+				}
+				int numSilEdges;
+				MD5B_INT( numSilEdges )
+				MD5B_NEED( numSilEdges * 8 )
+				p += numSilEdges * 8;
+				if ( !deferred ) {
+					MD5B_NEED( numVerts * 2 )
+					p += numVerts * 2;
+				}
+				int numSourceVerts, numOutputVerts, numMirroredVerts, deformNumIndexes, deformNumSilEdges, numReferencedJoints;
+				MD5B_INT( numSourceVerts )
+				MD5B_INT( numOutputVerts )
+				MD5B_INT( numMirroredVerts )
+				MD5B_NEED( numMirroredVerts * 4 )
+				p += numMirroredVerts * 4;
+				MD5B_INT( deformNumIndexes )
+				MD5B_INT( deformNumSilEdges )
+				MD5B_INT( numReferencedJoints )
+				MD5B_NEED( numReferencedJoints )
+				idList<int> referencedJoints;
+				referencedJoints.SetNum( numReferencedJoints );
+				for ( int i = 0; i < numReferencedJoints; i++ ) {
+					referencedJoints[i] = p[i];
+				}
+				p += numReferencedJoints;
+
+				idList<idDrawVert> verts;
+				idList<int> weightJoints;
+				idList<float> weightValues;
+				if ( !deferred ) {
+					MD5B_NEED( numOutputVerts * 52 )
+					verts.SetNum( numOutputVerts );
+					for ( int i = 0; i < numOutputVerts; i++ ) {
+						float f[12];
+						memcpy( f, p, 48 );
+						idDrawVert &v = verts[i];
+						v.Clear();
+						v.xyz.Set( LittleFloat( f[0] ), LittleFloat( f[1] ), LittleFloat( f[2] ) );
+						v.st.Set( LittleFloat( f[3] ), LittleFloat( f[4] ) );
+						v.normal.Set( LittleFloat( f[5] ), LittleFloat( f[6] ), LittleFloat( f[7] ) );
+						memcpy( v.color, p + 48, 4 );
+						p += 52;
+					}
+					weightJoints.SetNum( numOutputVerts * 4 );
+					weightValues.SetNum( numOutputVerts * 4 );
+					MD5B_NEED( numOutputVerts * ( singleWeight ? 1 : 8 ) )
+					for ( int i = 0; i < numOutputVerts; i++ ) {
+						for ( int j = 0; j < 4; j++ ) {
+							weightJoints[i*4+j] = 0;
+							weightValues[i*4+j] = 0.0f;
+						}
+						if ( singleWeight ) {
+							int local = p[0] / 3;
+							weightJoints[i*4] = local < numReferencedJoints ? referencedJoints[local] : 0;
+							weightValues[i*4] = 1.0f;
+							p += 1;
+						} else {
+							for ( int j = 0; j < 4; j++ ) {
+								int local = p[0] / 3;
+								weightJoints[i*4+j] = local < numReferencedJoints ? referencedJoints[local] : 0;
+								weightValues[i*4+j] = p[1] / 255.0f;
+								p += 2;
+							}
+						}
+					}
+				}
+				MD5B_NEED( 5 )
+				p += 5;
+
+				if ( lod != 0 ) {
+					continue;
+				}
+				for ( int i = 0; i < indexes.Num(); i++ ) {
+					if ( indexes[i] >= ( deferred ? 65536 : numOutputVerts ) ) {
+						indexes[i] = 0;
+					}
+				}
+				if ( deferred ) {
+					int g;
+					for ( g = 0; g < groupMaterials.Num(); g++ ) {
+						if ( !groupMaterials[g].Icmp( materialName ) && groupNoAnimate[g] == (int)noAnimate && groupVerts[g].Num() ) {
+							break;
+						}
+					}
+					if ( g == groupMaterials.Num() ) {
+						continue;
+					}
+					if ( !splitMeshes ) {
+						groupIndexes[g].Append( indexes );
+						continue;
+					}
+					groupMaterials.Append( materialName );
+					groupNoAnimate.Append( -1 );
+					groupNames.Append( meshName );
+					idList<idDrawVert> sourceVerts = groupVerts[g];
+					idList<int> sourceWeightJoints = groupWeightJoints[g];
+					idList<float> sourceWeightValues = groupWeightValues[g];
+					groupVerts.Append( sourceVerts );
+					groupWeightJoints.Append( sourceWeightJoints );
+					groupWeightValues.Append( sourceWeightValues );
+					groupIndexes.Append( indexes );
+				} else {
+					groupMaterials.Append( materialName );
+					groupNoAnimate.Append( noAnimate );
+					groupNames.Append( meshName );
+					groupVerts.Append( verts );
+					groupWeightJoints.Append( weightJoints );
+					groupWeightValues.Append( weightValues );
+					groupIndexes.Append( indexes );
+				}
+			}
+		}
+	} while ( 0 );
+
+#undef MD5B_NEED
+#undef MD5B_INT
+#undef MD5B_FLOAT
+#undef MD5B_STR
+
+	fileSystem->FreeFile( buffer );
+
+	if ( !ok || !groupMaterials.Num() ) {
+		common->Warning( "%s: failed to load binary md5 mesh", fileName );
+		joints.Clear();
+		defaultPose.Clear();
+		return false;
+	}
+
+	if ( splitMeshes ) {
+		for ( int g = 0; g < groupMaterials.Num(); g++ ) {
+			idList<int> remap;
+			remap.SetNum( groupVerts[g].Num() );
+			for ( int i = 0; i < remap.Num(); i++ ) {
+				remap[i] = -1;
+			}
+			idList<idDrawVert> verts;
+			idList<int> weightJoints;
+			idList<float> weightValues;
+			idList<int> &indexes = groupIndexes[g];
+			for ( int i = 0; i < indexes.Num(); i++ ) {
+				int v = indexes[i];
+				if ( v < 0 || v >= remap.Num() ) {
+					v = 0;
+				}
+				if ( remap[v] < 0 ) {
+					remap[v] = verts.Num();
+					verts.Append( groupVerts[g][v] );
+					for ( int j = 0; j < 4; j++ ) {
+						weightJoints.Append( groupWeightJoints[g][v*4+j] );
+						weightValues.Append( groupWeightValues[g][v*4+j] );
+					}
+				}
+				indexes[i] = remap[v];
+			}
+			groupVerts[g] = verts;
+			groupWeightJoints[g] = weightJoints;
+			groupWeightValues[g] = weightValues;
+		}
+	}
+
+	meshes.SetGranularity( 1 );
+	meshes.SetNum( groupMaterials.Num() );
+	for ( int g = 0; g < groupMaterials.Num(); g++ ) {
+		meshes[g].InitFromBinary( groupMaterials[g], groupVerts[g], groupWeightJoints[g], groupWeightValues[g], groupIndexes[g], invBindPose.Ptr(), bindPose.Ptr() );
+		meshes[g].name = groupNames[g];
+	}
+
+	CalculateBounds( bindPose.Ptr() );
+	return true;
+}
+
 /*
 ====================
 idRenderModelMD5::LoadModel
@@ -518,6 +861,12 @@ void idRenderModelMD5::LoadModel() {
 		PurgeModel();
 	}
 	purged = false;
+
+	idStr binaryName = "generated/md5binary/" + name;
+	binaryName.SetFileExtension( "md5b" );
+	if ( LoadBinaryModel( binaryName ) ) {
+		return;
+	}
 
 	if ( !parser.LoadFile( name ) ) {
 		MakeDefaultModel();
@@ -793,7 +1142,9 @@ idRenderModel *idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 
 		shader = R_RemapShaderBySkin( shader, ent->customSkin, ent->customShader );
 
-		if ( !shader || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) ) {
+		const bool hidden = i < 32 * ETQW_HIDDEN_MESH_WORDS && ( ent->etqwHiddenMeshes[ i >> 5 ] & ( 1u << ( i & 31 ) ) ) != 0;
+
+		if ( hidden || !shader || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) ) {
 			staticModel->DeleteSurfaceWithId( i );
 			mesh->surfaceNum = -1;
 			continue;
@@ -974,4 +1325,32 @@ int	idRenderModelMD5::Memory() const {
 		total += R_DeformInfoMemoryUsed( mesh->deformInfo );
 	}
 	return total;
+}
+
+int idRenderModelMD5::FindMesh( const char *meshName ) const {
+	for ( int i = 0; i < meshes.Num(); i++ ) {
+		if ( meshes[i].name.Length() && !meshes[i].name.Icmp( meshName ) ) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+idBounds idRenderModelMD5::MeshBounds( int mesh, const idJointMat *entJoints, const idVec3 &origin, const idMat3 &axis ) {
+	idBounds bounds;
+	bounds.Clear();
+	if ( mesh < 0 || mesh >= meshes.Num() || entJoints == NULL ) {
+		return bounds;
+	}
+	idMD5Mesh &md5 = meshes[mesh];
+	int numVerts = md5.texCoords.Num();
+	bool onStack;
+	idDrawVert *verts = (idDrawVert*)Mem_MallocA( numVerts * sizeof( idDrawVert ), onStack );
+	md5.TransformVerts( verts, entJoints );
+	idMat3 axisTranspose = axis.Transpose();
+	for ( int i = 0; i < numVerts; i++ ) {
+		bounds.AddPoint( ( verts[i].xyz - origin ) * axisTranspose );
+	}
+	Mem_FreeA( verts, onStack );
+	return bounds;
 }

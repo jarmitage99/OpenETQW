@@ -50,6 +50,7 @@ typedef struct portal_s {
 typedef struct doublePortal_s {
 	struct portal_s	*		portals[2];
 	int						blockingBits;	// PS_BLOCK_VIEW, PS_BLOCK_AIR, etc, set by doors that shut them off
+	int						etqwFlags;
 
 	// A portal will be considered closed if it is past the
 	// fog-out point in a fog volume.  We only support a single
@@ -85,6 +86,16 @@ public:
 							idRenderWorldLocal();
 	virtual					~idRenderWorldLocal();
 
+	virtual void			SetEtqwStuff( const etqwStuffLayer_t *layers, int numLayers );
+	virtual void			FloodAmbientCube( const idVec3 &origin, int cube );
+	idList<int>				etqwAreaAmbientCube;
+	idList<int>				etqwAreaGroup;
+	int						EtqwAreaGroup( int area );
+	idList<byte>			etqwAreaOutside;
+	bool					EtqwAreaIsOutside( int area );
+	virtual bool			EtqwPointIsOutside( const idVec3 &point );
+	struct etqwStuff_s *	etqwStuff;
+
 	virtual	qhandle_t		AddEntityDef( const renderEntity_t *re );
 	virtual	void			UpdateEntityDef( qhandle_t entityHandle, const renderEntity_t *re );
 	virtual	void			FreeEntityDef( qhandle_t entityHandle );
@@ -101,12 +112,14 @@ public:
 	virtual void			RegenerateWorld();
 
 	virtual void			ProjectDecalOntoWorld( const idFixedWinding &winding, const idVec3 &projectionOrigin, const bool parallel, const float fadeDepth, const idMaterial *material, const int startTime );
+	virtual void			ProjectDecalTriangles( const idFixedWinding &winding, const idVec3 &projectionOrigin, const bool parallel, const idMaterial *material, idList<idDrawVert> &verts, idList<int> &indexes );
 	virtual void			ProjectDecal( qhandle_t entityHandle, const idFixedWinding &winding, const idVec3 &projectionOrigin, const bool parallel, const float fadeDepth, const idMaterial *material, const int startTime );
 	virtual void			ProjectOverlay( qhandle_t entityHandle, const idPlane localTextureAxis[2], const idMaterial *material );
 	virtual void			RemoveDecals( qhandle_t entityHandle );
 
 	virtual void			SetRenderView( const renderView_t *renderView );
 	virtual	void			RenderScene( const renderView_t *renderView );
+	virtual void			SetupMatrices( const renderView_t *renderView, float *projectionMatrix, float *modelViewMatrix );
 
 	virtual	int				NumAreas( void ) const;
 	virtual int				PointInArea( const idVec3 &point ) const;
@@ -183,6 +196,18 @@ public:
 	void					SetupAreaRefs();
 	void					ParseInterAreaPortals( idLexer *src );
 	void					ParseNodes( idLexer *src );
+
+	bool					LoadBinaryProc( const char *fileName );
+	idRenderModel *			ParseModelBinary( class idBinaryProcReader &r, const idStrList &materials );
+	bool					ParseInterAreaPortalsBinary( class idBinaryProcReader &r );
+	bool					ParseNodesBinary( class idBinaryProcReader &r );
+	bool					ParseMegaTextureInfoBinary( class idBinaryProcReader &r );
+
+public:
+	idBounds				megaTextureBounds;
+	int						megaTextureGridWidth;
+	int						megaTextureGridHeight;
+	idList<idVec2>			megaTextureGrid;
 	int						CommonChildrenArea_r( areaNode_t *node );
 	void					FreeWorld();
 	void					ClearWorld();
@@ -217,6 +242,7 @@ public:
 	void					SetPortalState( qhandle_t portal, int blockingBits );
 	int						GetPortalState( qhandle_t portal );
 	bool					AreasAreConnected( int areaNum1, int areaNum2, portalConnection_t connection );
+	virtual void			EtqwFloodAreas( int areaNum, int blockFlags, idList<int> &areas ) const;
 	void					FloodConnectedAreas( portalArea_t *area, int portalAttributeIndex );
 	idScreenRect &			GetAreaScreenRect( int areaNum ) const { return areaScreenRect[areaNum]; }
 	void					ShowPortals();

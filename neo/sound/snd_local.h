@@ -99,7 +99,7 @@ typedef enum {
 	SCMD_FADE
 } soundDemoCommand_t;
 
-const int SOUND_MAX_CHANNELS		= 8;
+const int SOUND_MAX_CHANNELS		= 16;
 const int SOUND_DECODER_FREE_DELAY	= 1000 * MIXBUFFER_SAMPLES / USERCMD_MSEC;		// four seconds
 
 const int PRIMARYFREQ				= 44100;			// samples per second
@@ -424,6 +424,7 @@ public:
 	const idSoundShader *soundShader;
 	idSampleDecoder *	decoder;
 	float				diversity;
+	float				pitchShift;
 	float				lastVolume;				// last calculated volume based on distance
 	float				lastV[6];				// last calculated volume for each speaker, so we can smoothly fade
 	idSoundFade			channelFade;
@@ -465,6 +466,8 @@ public:
 	virtual void		ModifySound( const s_channelType channel, const soundShaderParms_t *parms );
 	virtual void		StopSound( const s_channelType channel );
 	virtual void		FadeSound( const s_channelType channel, float to, float over );
+	virtual void		SetPitchShift( const s_channelType channel, float pitchShift );
+	virtual void		ClearChannelFlags( const s_channelType channel, int flags );
 
 	virtual bool		CurrentlyPlaying( void ) const;
 
@@ -631,6 +634,7 @@ public:
 	void					MixLoop( int current44kHz, int numSpeakers, float *finalMixBuffer );
 	void					AVIUpdate( void );
 	void					ResolveOrigin( const int stackDepth, const soundPortalTrace_t *prevStack, const int soundArea, const float dist, const idVec3& soundOrigin, idSoundEmitterLocal *def );
+	idList<float>			resolveAreaDist;
 	float					FindAmplitude( idSoundEmitterLocal *sound, const int localTime, const idVec3 *listenerPosition, const s_channelType channel, bool shakesOnly );
 
 	//============================================
@@ -733,6 +737,7 @@ public:
 	virtual void			PrintMemInfo( MemInfo_t *mi );
 
 	virtual int				IsEFXAvailable( void );
+	virtual void			ListPlaybackDevices( idStrList &devices );
 
 	//-------------------------
 

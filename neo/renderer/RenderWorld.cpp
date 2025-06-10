@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderer/RenderWorld_local.h"
 
 #include "renderer/tr_local.h"
+#include "renderer/ModelManager.h"
 
 /*
 ===================
@@ -128,6 +129,7 @@ idRenderWorldLocal::idRenderWorldLocal
 ===================
 */
 idRenderWorldLocal::idRenderWorldLocal() {
+	etqwStuff = NULL;
 	mapName.Clear();
 	mapTimeStamp = FILE_NOT_FOUND_TIMESTAMP;
 
@@ -256,6 +258,10 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 			}
 		}
 
+		if ( def->sunBatchIndex >= 0 ) {
+			R_ETQW_SunShadowEntityChanged( def, re );
+		}
+
 		// save any decals if the model is the same, allowing marks to move with entities
 		if ( def->parms.hModel == re->hModel ) {
 			R_FreeEntityDefDerivedData( def, true, true );
@@ -311,6 +317,10 @@ void idRenderWorldLocal::FreeEntityDef( qhandle_t entityHandle ) {
 	if ( !def ) {
 		common->Printf( "idRenderWorld::FreeEntityDef: handle %i is NULL\n", entityHandle );
 		return;
+	}
+
+	if ( def->sunBatchIndex >= 0 ) {
+		R_ETQW_SunShadowEntityChanged( def, NULL );
 	}
 
 	R_FreeEntityDefDerivedData( def, false, false );
@@ -556,6 +566,49 @@ void idRenderWorldLocal::ProjectDecalOntoWorld( const idFixedWinding &winding, c
 	}
 }
 
+void idRenderWorldLocal::ProjectDecalTriangles( const idFixedWinding &winding, const idVec3 &projectionOrigin, const bool parallel, const idMaterial *material, idList<idDrawVert> &verts, idList<int> &indexes ) {
+	int areas[10];
+	decalProjectionInfo_t info, localInfo;
+
+	if ( !idRenderModelDecal::CreateProjectionInfo( info, winding, projectionOrigin, parallel, 1.0f, material, 0 ) ) {
+		return;
+	}
+	int numAreas = BoundsInAreas( info.projectionBounds, areas, 10 );
+	idList<idRenderEntityLocal *> done;
+	for ( int i = 0; i < numAreas; i++ ) {
+		const portalArea_t *area = &portalAreas[ areas[i] ];
+		for ( const areaReference_t *ref = area->entityRefs.areaNext; ref != &area->entityRefs; ref = ref->areaNext ) {
+			idRenderEntityLocal *def = ref->entity;
+			const idRenderModel *model = def->parms.hModel;
+			if ( model == NULL || model->IsDynamicModel() != DM_STATIC || def->parms.callback ) {
+				continue;
+			}
+			if ( def->parms.customShader != NULL && ( !def->parms.customShader->AllowOverlays() || def->parms.customShader == material ) ) {
+				continue;
+			}
+			if ( done.FindIndex( def ) >= 0 ) {
+				continue;
+			}
+			done.Append( def );
+			idBounds bounds;
+			bounds.FromTransformedBounds( model->Bounds( &def->parms ), def->parms.origin, def->parms.axis );
+			if ( !info.projectionBounds.IntersectsBounds( bounds ) ) {
+				continue;
+			}
+			idRenderModelDecal::GlobalProjectionInfoToLocal( localInfo, info, def->parms.origin, def->parms.axis );
+			localInfo.force = ( def->parms.customShader != NULL );
+			idRenderModelDecal *decals = idRenderModelDecal::Alloc();
+			decals->CreateDecal( model, localInfo );
+			idRenderModelDecal *next;
+			for ( idRenderModelDecal *decal = decals; decal != NULL; decal = next ) {
+				next = decal->Next();
+				decal->AppendTriangles( verts, indexes, def->parms.origin, def->parms.axis );
+				idRenderModelDecal::Free( decal );
+			}
+		}
+	}
+}
+
 /*
 ====================
 idRenderWorldLocal::ProjectDecal
@@ -664,6 +717,16 @@ void idRenderWorldLocal::SetRenderView( const renderView_t *renderView ) {
 	tr.primaryRenderView = *renderView;
 }
 
+void idRenderWorldLocal::SetupMatrices( const renderView_t *renderView, float *projectionMatrix, float *modelViewMatrix ) {
+	viewDef_t *viewDef = (viewDef_t *)Mem_ClearedAlloc( sizeof( viewDef_t ) );
+	viewDef->renderView = *renderView;
+	R_SetViewMatrix( viewDef );
+	R_SetupProjection( viewDef );
+	memcpy( projectionMatrix, viewDef->projectionMatrix, sizeof( viewDef->projectionMatrix ) );
+	memcpy( modelViewMatrix, viewDef->worldSpace.modelViewMatrix, sizeof( viewDef->worldSpace.modelViewMatrix ) );
+	Mem_Free( viewDef );
+}
+
 /*
 ====================
 RenderScene
@@ -701,6 +764,7 @@ void idRenderWorldLocal::RenderScene( const renderView_t *renderView ) {
 	tr.guiModel->EmitFullScreen();
 	tr.guiModel->Clear();
 
+	const double preciseStart = Sys_MillisecondsPrecise();
 	int startTime = Sys_Milliseconds();
 
 	// setup view parms for the initial view
@@ -804,6 +868,7 @@ void idRenderWorldLocal::RenderScene( const renderView_t *renderView ) {
 	int endTime = Sys_Milliseconds();
 
 	tr.pc.frontEndMsec += endTime - startTime;
+	r_statFrontMsec += Sys_MillisecondsPrecise() - preciseStart;
 
 	// prepare for any 2D drawing after this
 	tr.guiModel->Clear();
@@ -983,7 +1048,7 @@ int idRenderWorldLocal::BoundsInAreas( const idBounds &bounds, int *areas, int m
 		return numAreas;
 	}
 
-	assert( bounds[1][0] - bounds[0][0] < 1e4f && bounds[1][1] - bounds[0][1] < 1e4f && bounds[1][2] - bounds[0][2] < 1e4f );
+	assert( bounds[1][0] - bounds[0][0] < MAX_WORLD_SIZE && bounds[1][1] - bounds[0][1] < MAX_WORLD_SIZE && bounds[1][2] - bounds[0][2] < MAX_WORLD_SIZE );
 
 	if ( !areaNodes ) {
 		return numAreas;
@@ -1418,6 +1483,10 @@ void idRenderWorldLocal::AddEntityRefToArea( idRenderEntityLocal *def, portalAre
 		common->Error( "idRenderWorldLocal::AddEntityRefToArea: NULL def" );
 	}
 
+	if ( def->connectedArea >= 0 && EtqwAreaGroup( area->areaNum ) != def->connectedArea ) {
+		return;
+	}
+
 	ref = areaReferenceAllocator.Alloc();
 
 	tr.pc.c_entityReferences++;
@@ -1444,6 +1513,25 @@ AddLightRefToArea
 */
 void idRenderWorldLocal::AddLightRefToArea( idRenderLightLocal *light, portalArea_t *area ) {
 	areaReference_t	*lref;
+
+	if ( light->parms.etqwOutsideOnly && !EtqwAreaIsOutside( area->areaNum ) ) {
+		return;
+	}
+	if ( light->parms.etqwInsideOnly && EtqwAreaIsOutside( area->areaNum ) ) {
+		return;
+	}
+
+	if ( light->parms.numAreas > 0 ) {
+		int i;
+		for ( i = 0; i < light->parms.numAreas; i++ ) {
+			if ( light->parms.areas[i] == area->areaNum ) {
+				break;
+			}
+		}
+		if ( i == light->parms.numAreas ) {
+			return;
+		}
+	}
 
 	// add a lightref to this area
 	lref = areaReferenceAllocator.Alloc();
@@ -2164,9 +2252,161 @@ const idMaterial *R_RemapShaderBySkin( const idMaterial *shader, const idDeclSki
 		return const_cast<idMaterial *>(customShader);
 	}
 
-	if ( !skin || !shader ) {
-		return const_cast<idMaterial *>(shader);
+	if ( skin ) {
+		shader = skin->RemapShaderBySkin( shader );
+	}
+	if ( tr.viewSkin && shader ) {
+		shader = tr.viewSkin->RemapShaderBySkin( shader );
+	}
+	return const_cast<idMaterial *>(shader);
+}
+
+bool idRenderWorldLocal::EtqwPointIsOutside( const idVec3 &point ) {
+	const int area = PointInArea( point );
+	return area >= 0 && EtqwAreaIsOutside( area );
+}
+
+extern idCVar r_showPortalFlags;
+idCVar r_etqwOutsideAreas( "r_etqwOutsideAreas", "1", CVAR_RENDERER | CVAR_BOOL, "the sun only lights the outside areas of ETQW maps (map restart)" );
+
+bool idRenderWorldLocal::EtqwAreaIsOutside( int area ) {
+	if ( area < 0 || area >= numPortalAreas || !r_etqwOutsideAreas.GetBool() ) {
+		return true;
+	}
+	if ( etqwAreaOutside.Num() == numPortalAreas ) {
+		return etqwAreaOutside[area] != 0;
+	}
+	etqwAreaOutside.SetNum( numPortalAreas );
+
+	idList<int> zone;
+	zone.SetNum( numPortalAreas );
+	for ( int i = 0; i < numPortalAreas; i++ ) {
+		zone[i] = -1;
+	}
+	idList<int> stack;
+	int numZones = 0;
+	for ( int start = 0; start < numPortalAreas; start++ ) {
+		if ( zone[start] != -1 ) {
+			continue;
+		}
+		zone[start] = numZones;
+		stack.Append( start );
+		while ( stack.Num() ) {
+			const int a = stack[ stack.Num() - 1 ];
+			stack.RemoveIndex( stack.Num() - 1 );
+			for ( portal_t *p = portalAreas[a].portals; p; p = p->next ) {
+				if ( zone[p->intoArea] == -1 && !( p->doublePortal->etqwFlags & ETQW_PORTAL_OUTSIDE ) ) {
+					zone[p->intoArea] = numZones;
+					stack.Append( p->intoArea );
+				}
+			}
+		}
+		numZones++;
 	}
 
-	return skin->RemapShaderBySkin( shader );
+	idList<float> volume;
+	volume.SetNum( numZones );
+	for ( int i = 0; i < numZones; i++ ) {
+		volume[i] = 0.0f;
+	}
+	for ( int a = 0; a < numPortalAreas; a++ ) {
+		idRenderModel *model = renderModelManager->CheckModel( va( "_area%i", a ) );
+		if ( model ) {
+			const idBounds b = model->Bounds();
+			if ( !b.IsCleared() ) {
+				volume[zone[a]] += b.GetVolume();
+			}
+		}
+	}
+
+	idList<int> color;
+	color.SetNum( numZones );
+	for ( int i = 0; i < numZones; i++ ) {
+		color[i] = -1;
+	}
+	idList<byte> zoneOutside;
+	zoneOutside.SetNum( numZones );
+	idList<int> part;
+	for ( int startZone = 0; startZone < numZones; startZone++ ) {
+		if ( color[startZone] != -1 ) {
+			continue;
+		}
+		part.Clear();
+		color[startZone] = 0;
+		stack.Append( startZone );
+		while ( stack.Num() ) {
+			const int z = stack[ stack.Num() - 1 ];
+			stack.RemoveIndex( stack.Num() - 1 );
+			part.Append( z );
+			for ( int a = 0; a < numPortalAreas; a++ ) {
+				if ( zone[a] != z ) {
+					continue;
+				}
+				for ( portal_t *p = portalAreas[a].portals; p; p = p->next ) {
+					const int other = zone[p->intoArea];
+					if ( other != z && color[other] == -1 ) {
+						color[other] = 1 - color[z];
+						stack.Append( other );
+					}
+				}
+			}
+		}
+		float classVolume[2] = { 0.0f, 0.0f };
+		for ( int i = 0; i < part.Num(); i++ ) {
+			classVolume[ color[ part[i] ] ] += volume[ part[i] ];
+		}
+		const int outsideClass = classVolume[1] > classVolume[0] ? 1 : 0;
+		for ( int i = 0; i < part.Num(); i++ ) {
+			zoneOutside[ part[i] ] = part.Num() == 1 || color[ part[i] ] == outsideClass;
+		}
+	}
+	int numOutside = 0;
+	for ( int a = 0; a < numPortalAreas; a++ ) {
+		etqwAreaOutside[a] = zoneOutside[ zone[a] ];
+		numOutside += etqwAreaOutside[a];
+	}
+	common->Printf( "%d of %d areas are outside (%d zones)\n", numOutside, numPortalAreas, numZones );
+	if ( r_showPortalFlags.GetBool() ) {
+		for ( int z = 0; z < numZones; z++ ) {
+			idStr areas;
+			for ( int a = 0; a < numPortalAreas; a++ ) {
+				if ( zone[a] == z ) {
+					areas += va( " %d", a );
+				}
+			}
+			common->Printf( "zone %d color %d outside %d volume %.3g areas%s\n", z, color[z], zoneOutside[z], volume[z], areas.c_str() );
+		}
+	}
+	return etqwAreaOutside[area] != 0;
+}
+
+int idRenderWorldLocal::EtqwAreaGroup( int area ) {
+	if ( area < 0 || area >= numPortalAreas ) {
+		return -1;
+	}
+	if ( etqwAreaGroup.Num() != numPortalAreas ) {
+		etqwAreaGroup.SetNum( numPortalAreas );
+		for ( int i = 0; i < numPortalAreas; i++ ) {
+			etqwAreaGroup[i] = -1;
+		}
+		idList<int> stack;
+		for ( int start = 0; start < numPortalAreas; start++ ) {
+			if ( etqwAreaGroup[start] != -1 ) {
+				continue;
+			}
+			etqwAreaGroup[start] = start;
+			stack.Append( start );
+			while ( stack.Num() ) {
+				const int a = stack[ stack.Num() - 1 ];
+				stack.RemoveIndex( stack.Num() - 1 );
+				for ( portal_t *p = portalAreas[a].portals; p; p = p->next ) {
+					if ( etqwAreaGroup[p->intoArea] == -1 ) {
+						etqwAreaGroup[p->intoArea] = start;
+						stack.Append( p->intoArea );
+					}
+				}
+			}
+		}
+	}
+	return etqwAreaGroup[area];
 }

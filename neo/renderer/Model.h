@@ -160,6 +160,8 @@ typedef enum {
 	INVALID_JOINT				= -1
 } jointHandle_t;
 
+class idJointMat;
+
 class idMD5Joint {
 public:
 								idMD5Joint() { parent = NULL; }
@@ -197,6 +199,8 @@ public:
 	// This does not need to be called if none of the surfaces added with AddSurface require
 	// light interaction, and all the triangles are already well formed.
 	virtual void				FinishSurfaces() = 0;
+
+	virtual void				FinishSurfacesRaw() = 0;
 
 	// frees all the data, but leaves the class around for dangling references,
 	// which can regenerate the data with LoadModel()
@@ -302,6 +306,10 @@ public:
 
 	// Returns the name for the joint with the given handle.
 	virtual const char *		GetJointName( jointHandle_t handle ) const = 0;
+
+	virtual int					FindMesh( const char *meshName ) const { return -1; }
+
+	virtual idBounds			MeshBounds( int mesh, const idJointMat *entJoints, const idVec3 &origin, const idMat3 &axis ) { return idBounds( idVec3( idMath::INFINITY, idMath::INFINITY, idMath::INFINITY ), idVec3( -idMath::INFINITY, -idMath::INFINITY, -idMath::INFINITY ) ); }
 
 	// Returns the default animation pose or NULL if the model is not an MD5.
 	virtual const idJointQuat *	GetDefaultPose( void ) const = 0;

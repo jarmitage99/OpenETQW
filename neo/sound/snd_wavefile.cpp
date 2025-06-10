@@ -85,6 +85,10 @@ int idWaveFile::Open( const char* strFileName, waveformatex_t* pwfx ) {
 	if ( fileSystem->ReadFile( name, NULL, NULL ) != -1 ) {
 		return OpenOGG( name, pwfx );
 	}
+	idStr generated = "generated/ogg/" + name;
+	if ( fileSystem->ReadFile( generated, NULL, NULL ) != -1 ) {
+		return OpenOGG( generated, pwfx );
+	}
 
 	memset( &mpwfx, 0, sizeof( waveformatextensible_t ) );
 

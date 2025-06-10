@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/FileSystem.h"
 
 #include "idlib/Lexer.h"
+#include "idlib/TokenCache.h"
 
 #define PUNCTABLE
 
@@ -341,10 +342,6 @@ int idLexer::ReadWhiteSpace( void ) {
 				if ( !*idLexer::script_p ) {
 					return 0;
 				}
-				idLexer::script_p++;
-				if ( !*idLexer::script_p ) {
-					return 0;
-				}
 				continue;
 			}
 		}
@@ -454,6 +451,13 @@ int idLexer::ReadString( idToken *token, int quote ) {
 	while(1) {
 		// if there is an escape character and escape characters are allowed
 		if (*idLexer::script_p == '\\' && !(idLexer::flags & LEXFL_NOSTRINGESCAPECHARS)) {
+			if ( idLexer::flags & LEXFL_NOEMITSTRINGESCAPECHARS ) {
+				token->AppendDirty( '\\' );
+				idLexer::script_p++;
+				token->AppendDirty( *idLexer::script_p );
+				idLexer::script_p++;
+				continue;
+			}
 			if ( !idLexer::ReadEscapeCharacter( &ch ) ) {
 				return 0;
 			}
@@ -831,8 +835,22 @@ int idLexer::ReadToken( idToken *token ) {
 
 	// if there is a token available (from unreadToken)
 	if ( tokenavailable ) {
-		tokenavailable = 0;
 		*token = idLexer::token;
+		if ( unreadStack.Num() ) {
+			idLexer::token = unreadStack[ unreadStack.Num() - 1 ];
+			unreadStack.RemoveIndex( unreadStack.Num() - 1 );
+		} else {
+			tokenavailable = 0;
+		}
+		return 1;
+	}
+	if ( streamTokens != NULL ) {
+		if ( streamPos >= streamIndices->Num() ) {
+			return 0;
+		}
+		*token = ( *streamTokens )[ ( *streamIndices )[ streamPos++ ] ];
+		idLexer::line += token->linesCrossed;
+		token->line = idLexer::line;
 		return 1;
 	}
 	// save script pointer
@@ -1162,7 +1180,7 @@ idLexer::UnreadToken
 */
 void idLexer::UnreadToken( const idToken *token ) {
 	if ( idLexer::tokenavailable ) {
-		idLib::common->FatalError( "idLexer::unreadToken, unread token twice\n" );
+		unreadStack.Append( idLexer::token );
 	}
 	idLexer::token = *token;
 	idLexer::tokenavailable = 1;
@@ -1179,6 +1197,11 @@ int idLexer::ReadTokenOnLine( idToken *token ) {
 	if (!idLexer::ReadToken( &tok )) {
 		idLexer::script_p = lastScript_p;
 		idLexer::line = lastline;
+		return false;
+	}
+	if ( streamTokens != NULL && tok.linesCrossed ) {
+		streamPos--;
+		idLexer::line -= tok.linesCrossed;
 		return false;
 	}
 	// if no lines were crossed before this token
@@ -1562,6 +1585,7 @@ void idLexer::Reset( void ) {
 	idLexer::whiteSpaceEnd_p = NULL;
 	// set if there's a token available in idLexer::token
 	idLexer::tokenavailable = 0;
+	unreadStack.Clear();
 
 	idLexer::line = 1;
 	idLexer::lastline = 1;
@@ -1575,6 +1599,9 @@ idLexer::EndOfFile
 ================
 */
 int idLexer::EndOfFile( void ) {
+	if ( streamTokens != NULL ) {
+		return streamPos >= streamIndices->Num();
+	}
 	return idLexer::script_p >= idLexer::end_p;
 }
 
@@ -1634,6 +1661,7 @@ int idLexer::LoadFile( const char *filename, bool OSPath ) {
 	idLexer::end_p = &(idLexer::buffer[length]);
 
 	idLexer::tokenavailable = 0;
+	unreadStack.Clear();
 	idLexer::line = 1;
 	idLexer::lastline = 1;
 	idLexer::allocated = true;
@@ -1664,11 +1692,36 @@ int idLexer::LoadMemory( const char *ptr, int length, const char *name, int star
 	idLexer::end_p = &(idLexer::buffer[length]);
 
 	idLexer::tokenavailable = 0;
+	unreadStack.Clear();
 	idLexer::line = startLine;
 	idLexer::lastline = startLine;
 	idLexer::allocated = false;
 	idLexer::loaded = true;
 
+	return true;
+}
+
+int idLexer::LoadTokenStream( const idList<unsigned short>& indices, const idTokenCache& tokens, const char *name ) {
+	if ( idLexer::loaded ) {
+		idLib::common->Error( "idLexer::LoadTokenStream: another script already loaded" );
+		return false;
+	}
+	idLexer::filename = name;
+	idLexer::buffer = "";
+	idLexer::fileTime = 0;
+	idLexer::length = 0;
+	idLexer::script_p = idLexer::buffer;
+	idLexer::lastScript_p = idLexer::buffer;
+	idLexer::end_p = idLexer::buffer;
+	idLexer::tokenavailable = 0;
+	unreadStack.Clear();
+	idLexer::line = 1;
+	idLexer::lastline = 1;
+	idLexer::allocated = false;
+	idLexer::loaded = true;
+	streamIndices = &indices;
+	streamTokens = &tokens;
+	streamPos = 0;
 	return true;
 }
 
@@ -1694,8 +1747,12 @@ void idLexer::FreeSource( void ) {
 		idLexer::allocated = false;
 	}
 	idLexer::tokenavailable = 0;
+	unreadStack.Clear();
 	idLexer::token = "";
 	idLexer::loaded = false;
+	streamIndices = NULL;
+	streamTokens = NULL;
+	streamPos = 0;
 }
 
 /*
@@ -1714,6 +1771,7 @@ idLexer::idLexer( void ) {
 	idLexer::line = 0;
 	idLexer::lastline = 0;
 	idLexer::tokenavailable = 0;
+	unreadStack.Clear();
 	idLexer::token = "";
 	idLexer::next = NULL;
 	idLexer::hadError = false;
@@ -1735,6 +1793,7 @@ idLexer::idLexer( int flags ) {
 	idLexer::line = 0;
 	idLexer::lastline = 0;
 	idLexer::tokenavailable = 0;
+	unreadStack.Clear();
 	idLexer::token = "";
 	idLexer::next = NULL;
 	idLexer::hadError = false;

@@ -291,7 +291,7 @@ idRenderModel *idRenderModelManagerLocal::GetModel( const char *modelName, bool 
 
 	canonical.ExtractFileExtension( extension );
 
-	if ( ( extension.Icmp( "ase" ) == 0 ) || ( extension.Icmp( "lwo" ) == 0 ) || ( extension.Icmp( "flt" ) == 0 ) ) {
+	if ( ( extension.Icmp( "ase" ) == 0 ) || ( extension.Icmp( "lwo" ) == 0 ) || ( extension.Icmp( "flt" ) == 0 ) || ( extension.Icmp( "obj" ) == 0 ) ) {
 		model = new idRenderModelStatic;
 		model->InitFromFile( modelName );
 	} else if ( extension.Icmp( "ma" ) == 0 ) {
@@ -508,7 +508,8 @@ void idRenderModelManagerLocal::BeginLevelLoad() {
 	}
 
 	// purge unused triangle surface memory
-	R_PurgeTriSurfData( frameData );
+	R_PurgeTriSurfData( smpFrameData[0] );
+	R_PurgeTriSurfData( smpFrameData[1] );
 }
 
 /*
@@ -518,6 +519,8 @@ idRenderModelManagerLocal::EndLevelLoad
 */
 void idRenderModelManagerLocal::EndLevelLoad() {
 	common->Printf( "----- idRenderModelManagerLocal::EndLevelLoad -----\n" );
+
+	R_MOC_FreeOccluders();
 
 	int start = Sys_Milliseconds();
 
@@ -549,7 +552,8 @@ void idRenderModelManagerLocal::EndLevelLoad() {
 	}
 
 	// purge unused triangle surface memory
-	R_PurgeTriSurfData( frameData );
+	R_PurgeTriSurfData( smpFrameData[0] );
+	R_PurgeTriSurfData( smpFrameData[1] );
 
 	// load any new ones
 	for ( int i = 0 ; i < models.Num() ; i++ ) {

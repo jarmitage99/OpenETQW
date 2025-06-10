@@ -377,6 +377,56 @@ static bool R_ParseImageProgram_r( idLexer &src, byte **pic, int *width, int *he
 	src.ReadToken( &token );
 	AppendToken( token );
 
+	if ( !pic && !timestamps ) {
+		if ( src.CheckTokenString( "(" ) ) {
+			idStr::Append( parseBuffer, MAX_IMAGE_NAME, "(" );
+			while ( 1 ) {
+				if ( !R_ParseImageProgram_r( src, NULL, NULL, NULL, NULL, NULL ) ) {
+					return false;
+				}
+				if ( src.CheckTokenString( "," ) ) {
+					idStr::Append( parseBuffer, MAX_IMAGE_NAME, "," );
+					continue;
+				}
+				MatchAndAppendToken( src, ")" );
+				break;
+			}
+		} else if ( token == "-" ) {
+			src.ReadToken( &token );
+			idStr::Append( parseBuffer, MAX_IMAGE_NAME, token.c_str() );
+		}
+		return true;
+	}
+
+	if ( !token.Icmp( "mulAlpha" ) ) {
+		byte	*pic2 = NULL;
+		int		width2, height2;
+
+		MatchAndAppendToken( src, "(" );
+		if ( !R_ParseImageProgram_r( src, pic, width, height, timestamps, depth ) ) {
+			return false;
+		}
+		MatchAndAppendToken( src, "," );
+		if ( !R_ParseImageProgram_r( src, pic ? &pic2 : NULL, &width2, &height2, timestamps, depth ) ) {
+			if ( pic ) {
+				R_StaticFree( *pic );
+				*pic = NULL;
+			}
+			return false;
+		}
+		if ( pic && pic2 ) {
+			if ( width2 == *width && height2 == *height ) {
+				int c = *width * *height * 4;
+				for ( int i = 0; i < c; i += 4 ) {
+					(*pic)[i+3] = ( (*pic)[i+3] * pic2[i+3] ) / 255;
+				}
+			}
+			R_StaticFree( pic2 );
+		}
+		MatchAndAppendToken( src, ")" );
+		return true;
+	}
+
 	if ( !token.Icmp( "heightmap" ) ) {
 		MatchAndAppendToken( src, "(" );
 

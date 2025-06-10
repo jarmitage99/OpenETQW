@@ -309,6 +309,7 @@ void idCollisionModelManagerLocal::TranslateTrmEdgeThroughPolygon( cm_traceWork_
 			}
 			tw->trace.c.contents = poly->contents;
 			tw->trace.c.material = poly->material;
+			tw->trace.c.polygon = poly;
 			tw->trace.c.type = CONTACT_EDGE;
 			tw->trace.c.modelFeature = edgeNum;
 			tw->trace.c.trmFeature = trmEdge - tw->edges;
@@ -422,6 +423,7 @@ void idCollisionModelManagerLocal::TranslateTrmVertexThroughPolygon( cm_traceWor
 		tw->trace.c.dist = poly->plane.Dist();
 		tw->trace.c.contents = poly->contents;
 		tw->trace.c.material = poly->material;
+		tw->trace.c.polygon = poly;
 		tw->trace.c.type = CONTACT_TRMVERTEX;
 		tw->trace.c.modelFeature = *reinterpret_cast<int *>(&poly);
 		tw->trace.c.trmFeature = v - tw->vertices;
@@ -475,6 +477,7 @@ void idCollisionModelManagerLocal::TranslatePointThroughPolygon( cm_traceWork_t 
 		tw->trace.c.dist = poly->plane.Dist();
 		tw->trace.c.contents = poly->contents;
 		tw->trace.c.material = poly->material;
+		tw->trace.c.polygon = poly;
 		tw->trace.c.type = CONTACT_TRMVERTEX;
 		tw->trace.c.modelFeature = *reinterpret_cast<int *>(&poly);
 		tw->trace.c.trmFeature = v - tw->vertices;
@@ -519,6 +522,7 @@ void idCollisionModelManagerLocal::TranslateVertexThroughTrmPolygon( cm_traceWor
 		tw->trace.c.dist = -trmpoly->plane.Dist();
 		tw->trace.c.contents = poly->contents;
 		tw->trace.c.material = poly->material;
+		tw->trace.c.polygon = poly;
 		tw->trace.c.type = CONTACT_MODELVERTEX;
 		tw->trace.c.modelFeature = v - tw->model->vertices;
 		tw->trace.c.trmFeature = trmpoly - tw->polys;
@@ -792,6 +796,54 @@ void idCollisionModelManagerLocal::Translation( trace_t *results, const idVec3 &
 		return;
 	}
 
+	if ( IsCompoundModel( model ) ) {
+		const idList<int> &subModels = models[model]->subModels;
+		trace_t best, sub;
+		memset( &best, 0, sizeof( best ) );
+		best.fraction = 1.0f;
+		best.endpos = end;
+		best.endAxis = trmAxis;
+		contactInfo_t *allContacts = contacts;
+		const int allMaxContacts = maxContacts;
+		int allNumContacts = 0;
+		idBounds query( start );
+		if ( trm ) {
+			query.FromBoundsTranslation( trm->bounds, start, trmAxis, end - start );
+		} else {
+			query.AddPoint( end );
+		}
+		for ( i = 0; i < subModels.Num(); i++ ) {
+			if ( CompoundBlockMissed( subModels[i], query, modelOrigin, modelAxis ) ) {
+				continue;
+			}
+			if ( getContacts ) {
+				if ( allNumContacts >= allMaxContacts ) {
+					break;
+				}
+				contacts = allContacts + allNumContacts;
+				maxContacts = allMaxContacts - allNumContacts;
+				numContacts = 0;
+			}
+			Translation( &sub, start, end, trm, trmAxis, contentMask, subModels[i], modelOrigin, modelAxis );
+			if ( getContacts ) {
+				allNumContacts += numContacts;
+			}
+			if ( sub.fraction < best.fraction || ( sub.fraction == 0.0f && sub.c.contents && !best.c.contents ) ) {
+				best = sub;
+			}
+			if ( best.fraction == 0.0f && !getContacts ) {
+				break;
+			}
+		}
+		if ( getContacts ) {
+			contacts = allContacts;
+			maxContacts = allMaxContacts;
+			numContacts = allNumContacts;
+		}
+		*results = best;
+		return;
+	}
+
 	// if case special position test
 	if ( start[0] == end[0] && start[1] == end[1] && start[2] == end[2] ) {
 		idCollisionModelManagerLocal::ContentsTrm( results, start, trm, trmAxis, contentMask, model, modelOrigin, modelAxis );
@@ -803,6 +855,7 @@ void idCollisionModelManagerLocal::Translation( trace_t *results, const idVec3 &
 	tw.trace.fraction = 1.0f;
 	tw.trace.c.contents = 0;
 	tw.trace.c.type = CONTACT_NONE;
+	tw.trace.c.polygon = NULL;
 	tw.contents = contentMask;
 	tw.isConvex = true;
 	tw.rotation = false;
@@ -886,6 +939,7 @@ void idCollisionModelManagerLocal::Translation( trace_t *results, const idVec3 &
 		results->endAxis = trmAxis;
 		results->c.normal = vec3_origin;
 		results->c.material = NULL;
+		results->c.polygon = NULL;
 		results->c.point = start;
 		if ( session->rw ) {
 			session->rw->DebugArrow( colorRed, start, end, 1 );

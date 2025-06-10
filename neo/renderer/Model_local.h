@@ -60,6 +60,7 @@ public:
 	virtual void				InitEmpty( const char *name );
 	virtual void				AddSurface( modelSurface_t surface );
 	virtual void				FinishSurfaces();
+	virtual void				FinishSurfacesRaw();
 	virtual void				FreeVertexCache();
 	virtual const char *		Name() const;
 	virtual void				Print() const;
@@ -90,6 +91,7 @@ public:
 
 	void						MakeDefaultModel();
 
+	bool						LoadModelB( const char *fileName );
 	bool						LoadASE( const char *fileName );
 	bool						LoadLWO( const char *fileName );
 	bool						LoadFLT( const char *fileName );
@@ -146,6 +148,8 @@ public:
 								~idMD5Mesh();
 
 	void						ParseMesh( idLexer &parser, int numJoints, const idJointMat *joints );
+	void						InitFromBinary( const char *materialName, const idList<idDrawVert> &verts, const idList<int> &weightJoints, const idList<float> &weightValues,
+												const idList<int> &indexes, const idJointMat *invBindPose, const idJointMat *bindPose );
 	void						UpdateSurface( const struct renderEntity_s *ent, const idJointMat *joints, modelSurface_t *surf );
 	idBounds					CalcBounds( const idJointMat *joints );
 	int							NearestJoint( int a, int b, int c ) const;
@@ -153,8 +157,11 @@ public:
 	int							NumTris( void ) const;
 	int							NumWeights( void ) const;
 
+	idStr						name;
+
 private:
 	idList<idVec2>				texCoords;			// texture coordinates
+	idList<int>					colors;
 	int							numWeights;			// number of weights
 	idVec4 *					scaledWeights;		// joint weights
 	int *						weightIndex;		// pairs of: joint offset + bool true if next weight is for next vertex
@@ -177,11 +184,14 @@ public:
 	virtual void				TouchData();
 	virtual void				PurgeModel();
 	virtual void				LoadModel();
+	bool						LoadBinaryModel( const char *fileName );
 	virtual int					Memory() const;
 	virtual idRenderModel *		InstantiateDynamicModel( const struct renderEntity_s *ent, const struct viewDef_s *view, idRenderModel *cachedModel );
 	virtual int					NumJoints( void ) const;
 	virtual const idMD5Joint *	GetJoints( void ) const;
 	virtual jointHandle_t		GetJointHandle( const char *name ) const;
+	virtual int					FindMesh( const char *meshName ) const;
+	virtual idBounds			MeshBounds( int mesh, const idJointMat *entJoints, const idVec3 &origin, const idMat3 &axis );
 	virtual const char *		GetJointName( jointHandle_t handle ) const;
 	virtual const idJointQuat *	GetDefaultPose( void ) const;
 	virtual int					NearestJoint( int surfaceNum, int a, int b, int c ) const;

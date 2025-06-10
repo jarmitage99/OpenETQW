@@ -91,6 +91,7 @@ public:
 					// load a source from the given memory with the given length
 					// NOTE: the ptr is expected to point at a valid C string: ptr[length] == '\0'
 	int				LoadMemory( const char *ptr, int length, const char *name );
+	int				LoadTokenStream( const idList<unsigned short>& indices, const idTokenCache& tokens, const char *name );
 					// free the current source
 	void			FreeSource( bool keepDefines = false );
 					// returns true if a source is loaded
@@ -203,7 +204,7 @@ private:
 	void			PopIndent( int *type, int *skip );
 	void			PushScript( idLexer *script );
 	int				ReadSourceToken( idToken *token );
-	int				ReadLine( idToken *token );
+	int				ReadLine( idToken *token, bool multiline = false );
 	int				UnreadSourceToken( idToken *token );
 	int				ReadDefineParms( define_t *define, idToken **parms, int maxparms );
 	int				StringizeTokens( idToken *tokens, idToken *token );
@@ -231,7 +232,7 @@ private:
 	int				EvaluateTokens( idToken *tokens, int *intvalue, double *floatvalue, int integer );
 	int				Evaluate( int *intvalue, double *floatvalue, int integer );
 	int				DollarEvaluate( int *intvalue, double *floatvalue, int integer);
-	int				Directive_define( void );
+	int				Directive_define( bool isTemplate = false );
 	int				Directive_elif( void );
 	int				Directive_if( void );
 	int				Directive_line( void );
@@ -244,6 +245,9 @@ private:
 	int				ReadDirective( void );
 	int				DollarDirective_evalint( void );
 	int				DollarDirective_evalfloat( void );
+	int				DollarDirective_if_def( int type );
+	int				DollarDirective_if( void );
+	int				DollarDirective_elif( void );
 	int				ReadDollarDirective( void );
 };
 

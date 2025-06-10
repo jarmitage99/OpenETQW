@@ -72,6 +72,7 @@ typedef struct {
 	float					dist;			// contact plane distance
 	int						contents;		// contents at other side of surface
 	const idMaterial *		material;		// surface material
+	const struct cm_polygon_s *polygon;
 	int						modelFeature;	// contact feature on model
 	int						trmFeature;		// contact feature on trace model
 	int						entityNum;		// entity the contact surface is a part of
@@ -103,6 +104,7 @@ public:
 
 	// Gets the clip handle for a model.
 	virtual cmHandle_t		LoadModel( const char *modelName, const bool precache ) = 0;
+	virtual cmHandle_t		FindModelHandle( const char *modelName ) = 0;
 	// Sets up a trace model for collision with other trace models.
 	virtual cmHandle_t		SetupTrmModel( const idTraceModel &trm, const idMaterial *material ) = 0;
 	// Creates a trace model from a collision model, returns true if succesfull.
@@ -137,6 +139,7 @@ public:
 	virtual int				Contacts( contactInfo_t *contacts, const int maxContacts, const idVec3 &start, const idVec6 &dir, const float depth,
 								const idTraceModel *trm, const idMat3 &trmAxis, int contentMask,
 								cmHandle_t model, const idVec3 &modelOrigin, const idMat3 &modelAxis ) = 0;
+	virtual const char *	GetSurfaceType( const contactInfo_t &contact, idVec3 *color = NULL ) = 0;
 
 	// Tests collision detection.
 	virtual void			DebugOutput( const idVec3 &origin ) = 0;

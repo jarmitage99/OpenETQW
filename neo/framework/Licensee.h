@@ -38,15 +38,15 @@ If you have questions concerning this license or the applicable additional terms
 #define GAME_NAME						"ADoom3"		// appears in errors
 #define CONFIG_FILE						"adoom3.cfg"
 #else
-#define GAME_NAME						"dhewm 3"		// appears in errors
+#define GAME_NAME						"OpenETQW"		// appears in errors
 #endif
 
-#define ENGINE_VERSION					"dhewm3 1.5.5rc3"	// printed in console, used for window title
+#define ENGINE_VERSION					"openetqw 1.5.5"	// printed in console, used for window title
 
 #ifdef ID_REPRODUCIBLE_BUILD
 	// for reproducible builds we hardcode values that would otherwise come from __DATE__ and __TIME__
 	// NOTE: remember to update esp. the date for (pre-) releases and RCs and the like
-	#define ID__DATE__  "Mar 16 2026"
+	#define ID__DATE__  "Jun 08 2026"
 	#define ID__TIME__  "13:37:42"
 
 #else // not reproducible build, use __DATE__ and __TIME__ macros
@@ -59,17 +59,12 @@ If you have questions concerning this license or the applicable additional terms
 
 // filenames
 #ifndef CONFIG_FILE
-#define CONFIG_FILE						"dhewm.cfg"
+#define CONFIG_FILE						"etqw.cfg"
 #endif
 
 // base folder where the source code lives
 #define SOURCE_CODE_BASE_FOLDER			"neo"
 
-
-// default idnet host address
-#ifndef IDNET_HOST
-	#define IDNET_HOST					"idnet.ua-corp.com"
-#endif
 
 // default idnet master port
 #ifndef IDNET_MASTER_PORT

@@ -80,6 +80,19 @@ void idRenderModelDecal::Free( idRenderModelDecal *decal ) {
 	delete decal;
 }
 
+void idRenderModelDecal::AppendTriangles( idList<idDrawVert> &outVerts, idList<int> &outIndexes, const idVec3 &origin, const idMat3 &axis ) const {
+	int base = outVerts.Num();
+	for ( int i = 0; i < tri.numVerts; i++ ) {
+		idDrawVert v = tri.verts[i];
+		v.xyz = origin + v.xyz * axis;
+		v.normal = v.normal * axis;
+		outVerts.Append( v );
+	}
+	for ( int i = 0; i < tri.numIndexes; i++ ) {
+		outIndexes.Append( base + tri.indexes[i] );
+	}
+}
+
 /*
 =================
 idRenderModelDecal::CreateProjectionInfo

@@ -290,15 +290,11 @@ void idRenderModelOverlay::AddOverlaySurfacesToModel( idRenderModel *baseModel )
 			newSurf->id = -1 - k;
 		}
 
-		if ( newSurf->geometry == NULL || newSurf->geometry->numVerts < numVerts || newSurf->geometry->numIndexes < numIndexes ) {
-			R_FreeStaticTriSurf( newSurf->geometry );
-			newSurf->geometry = R_AllocStaticTriSurf();
-			R_AllocStaticTriSurfVerts( newSurf->geometry, numVerts );
-			R_AllocStaticTriSurfIndexes( newSurf->geometry, numIndexes );
-			SIMDProcessor->Memset( newSurf->geometry->verts, 0, numVerts * sizeof( newTri->verts[0] ) );
-		} else {
-			R_FreeStaticTriSurfVertexCaches( newSurf->geometry );
-		}
+		R_FreeStaticTriSurf( newSurf->geometry );
+		newSurf->geometry = R_AllocStaticTriSurf();
+		R_AllocStaticTriSurfVerts( newSurf->geometry, numVerts );
+		R_AllocStaticTriSurfIndexes( newSurf->geometry, numIndexes );
+		SIMDProcessor->Memset( newSurf->geometry->verts, 0, numVerts * sizeof( newTri->verts[0] ) );
 
 		newTri = newSurf->geometry;
 		numVerts = numIndexes = 0;

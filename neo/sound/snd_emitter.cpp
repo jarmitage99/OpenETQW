@@ -177,6 +177,7 @@ void idSoundChannel::Clear( void ) {
 	triggerChannel = SCHANNEL_ANY;
 	channelFade.Clear();
 	diversity = 0.0f;
+	pitchShift = 1.0f;
 	leadinSample = NULL;
 	trigger44kHzTime = 0;
 	stopped = false;
@@ -468,7 +469,7 @@ void idSoundEmitterLocal::CheckForCompletion( int current44kHzTime ) {
 							chan->leadinSample->PurgeSoundSample();
 						}
 					}
-				} else if ( ( chan->trigger44kHzTime + chan->leadinSample->LengthIn44kHzSamples() < current44kHzTime ) || ( chan->stopped ) ) {
+				} else if ( ( chan->trigger44kHzTime + chan->leadinSample->LengthIn44kHzSamples() / chan->pitchShift < current44kHzTime ) || ( chan->stopped ) ) {
 					chan->Stop();
 
 					// free hardware resources
@@ -836,6 +837,7 @@ int idSoundEmitterLocal::StartSound( const idSoundShader *shader, const s_channe
 	chan->soundShader = shader;
 	chan->triggerChannel = channel;
 	chan->stopped = false;
+	chan->pitchShift = 1.0f;
 	chan->Start();
 
 	// we need to start updating the def and mixing it in
@@ -1062,6 +1064,34 @@ void idSoundEmitterLocal::FadeSound( const s_channelType channel, float to, floa
 		chan->channelFade.fadeStart44kHz = start44kHz;
 		chan->channelFade.fadeEnd44kHz = start44kHz + length44kHz;
 		chan->channelFade.fadeEndVolume = to;
+	}
+}
+
+void idSoundEmitterLocal::SetPitchShift( const s_channelType channel, float pitchShift ) {
+	for ( int i = 0; i < SOUND_MAX_CHANNELS; i++ ) {
+		idSoundChannel	*chan = &channels[i];
+
+		if ( !chan->triggerState ) {
+			continue;
+		}
+		if ( channel != SCHANNEL_ANY && chan->triggerChannel != channel ) {
+			continue;
+		}
+		chan->pitchShift = idMath::ClampFloat( 0.5f, 8.0f, pitchShift );
+	}
+}
+
+void idSoundEmitterLocal::ClearChannelFlags( const s_channelType channel, int flags ) {
+	for ( int i = 0; i < SOUND_MAX_CHANNELS; i++ ) {
+		idSoundChannel	*chan = &channels[i];
+
+		if ( !chan->triggerState ) {
+			continue;
+		}
+		if ( channel != SCHANNEL_ANY && chan->triggerChannel != channel ) {
+			continue;
+		}
+		chan->parms.soundShaderFlags &= ~flags;
 	}
 }
 

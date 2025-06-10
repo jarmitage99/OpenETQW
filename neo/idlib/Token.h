@@ -74,6 +74,7 @@ class idToken : public idStr {
 
 	friend class idParser;
 	friend class idLexer;
+	friend class idTokenCache;
 
 public:
 	int				type;								// token type

@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #define __SOUND__
 
 #include "idlib/math/Vector.h"
+#include "idlib/containers/StrList.h"
 #include "framework/DeclManager.h"
 #include "framework/DemoFile.h"
 #include "renderer/Cinematic.h"
@@ -186,6 +187,9 @@ public:
 
 	// for save games.  Index will always be > 0
 	virtual	int				Index( void ) const = 0;
+
+	virtual void			SetPitchShift( const s_channelType channel, float pitchShift ) = 0;
+	virtual void			ClearChannelFlags( const s_channelType channel, int flags ) = 0;
 };
 
 /*
@@ -343,6 +347,8 @@ public:
 
 	// is EFX support present - -1: disabled at compile time, 0: no suitable hardware, 1: ok
 	virtual int				IsEFXAvailable( void ) = 0;
+
+	virtual void			ListPlaybackDevices( idStrList &devices ) = 0;
 };
 
 extern idSoundSystem	*soundSystem;

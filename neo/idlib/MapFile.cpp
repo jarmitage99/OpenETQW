@@ -740,6 +740,10 @@ bool idMapFile::Parse( const char *filename, bool ignoreRegion, bool osPath ) {
 		fullName.SetFileExtension( "map" );
 		src.LoadFile( fullName, osPath );
 		if ( !src.IsLoaded() ) {
+			fullName.SetFileExtension( "entities" );
+			src.LoadFile( fullName, osPath );
+		}
+		if ( !src.IsLoaded() ) {
 			// didn't get anything at all
 			return false;
 		}

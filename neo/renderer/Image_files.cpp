@@ -847,6 +847,11 @@ void R_LoadImage( const char *cname, byte **pic, int *width, int *height, ID_TIM
 		*height = 0;
 	}
 
+	if ( !idStr::Icmpn( cname, MEGATEXTURE_IMAGE_PREFIX, strlen( MEGATEXTURE_IMAGE_PREFIX ) ) ) {
+		R_LoadMegaTextureImage( cname, pic, width, height, timestamp );
+		return;
+	}
+
 	name.DefaultFileExtension( ".tga" );
 
 	if (name.Length()<5) {

@@ -58,6 +58,7 @@ If you have questions concerning this license or the applicable additional terms
 #define INTEGRAL_EPSILON					0.01f
 #define VERTEX_EPSILON						0.1f
 #define CHOP_EPSILON						0.1f
+#define CM_COMPOUND_QUERY_MARGIN			2.0f
 
 
 typedef struct cm_windingList_s {
@@ -107,9 +108,14 @@ typedef struct cm_polygon_s {
 	int						contents;			// contents behind polygon
 	const idMaterial *		material;			// material
 	idPlane					plane;				// polygon plane
+	float					texAxis[4];
+	unsigned short			texOffset[2];
 	int						numEdges;			// number of edges
 	int						edges[1];			// variable sized, indexes into cm_edge_t list
 } cm_polygon_t;
+
+class idFixedWinding;
+void CM_SetPolygonTexture( struct cm_polygon_s *p, const idFixedWinding &w );
 
 typedef struct cm_polygonRef_s {
 	cm_polygon_t *			p;					// pointer to polygon
@@ -192,6 +198,7 @@ typedef struct cm_model_s {
 	int						numRemovedPolys;
 	int						numMergedPolys;
 	int						usedMemory;
+	idList<int>				subModels;
 } cm_model_t;
 
 /*
@@ -300,6 +307,7 @@ public:
 
 	// get clip handle for model
 	cmHandle_t		LoadModel( const char *modelName, const bool precache );
+	cmHandle_t		FindModelHandle( const char *modelName ) { return FindModel( modelName ); }
 	// sets up a trace model for collision with other trace models
 	cmHandle_t		SetupTrmModel( const idTraceModel &trm, const idMaterial *material );
 	// create trace model from a collision model, returns true if succesfull
@@ -334,6 +342,7 @@ public:
 	int				Contacts( contactInfo_t *contacts, const int maxContacts, const idVec3 &start, const idVec6 &dir, const float depth,
 								const idTraceModel *trm, const idMat3 &trmAxis, int contentMask,
 								cmHandle_t model, const idVec3 &modelOrigin, const idMat3 &modelAxis );
+	const char *	GetSurfaceType( const contactInfo_t &contact, idVec3 *color = NULL );
 	// test collision detection
 	void			DebugOutput( const idVec3 &origin );
 	// draw a model
@@ -490,6 +499,12 @@ private:			// CollisionMap_files.cpp
 	void			ParseBrushes( idLexer *src, cm_model_t *model );
 	bool			ParseCollisionModel( idLexer *src );
 	bool			LoadCollisionModelFile( const char *name, unsigned int mapFileCRC );
+	bool			LoadCollisionModelFileBinary( const char *name );
+	cm_model_t *	LoadModelFileBinary( const char *modelName );
+	bool			ParseCollisionModelBinary( class idBinaryCMReader &r, cm_model_t *model );
+	cm_node_t *		ParseNodesBinary( class idBinaryCMReader &r, cm_model_t *model, cm_node_t *parent );
+	bool			IsCompoundModel( cmHandle_t model ) const { return model >= 0 && model < numModels && models[model] && models[model]->subModels.Num() > 0; }
+	bool			CompoundBlockMissed( cmHandle_t block, const idBounds &query, const idVec3 &modelOrigin, const idMat3 &modelAxis ) const;
 
 private:			// CollisionMap_debug
 	int				ContentsFromString( const char *string ) const;
