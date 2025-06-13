@@ -1,0 +1,20 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+DP4		result.texcoord[0].x, vertex.texcoord[0], program.local[0];
+DP4		result.texcoord[0].y, vertex.texcoord[0], program.local[1];
+MOV		result.texcoord[1], vertex.normal;
+MOV		result.color, vertex.color;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+TEMP	R0, R1;
+
+TEX		R0, fragment.texcoord[0], texture[0], 2D;
+TEX		R1, fragment.texcoord[1], texture[1], 2D;
+MUL		R0, R0, R1;
+MUL		result.color, R0, fragment.color;
+
+END

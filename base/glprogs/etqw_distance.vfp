@@ -1,0 +1,27 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+TEMP	R0;
+PARAM	mvz = state.matrix.modelview.row[2];
+
+MOV		result.texcoord[0], vertex.texcoord[0];
+DP4		result.texcoord[1].x, -mvz, vertex.position;
+
+MAD		R0, vertex.color, program.local[3].x, program.local[3].y;
+MUL		result.color, program.local[2], R0;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+TEMP	R0, R2;
+
+SUB		R2.xy, fragment.texcoord[1].x, program.local[4].xyxx;
+KIL		R2.x;
+MUL_SAT	R2.y, R2.y, program.local[4].z;
+
+TEX		R0, fragment.texcoord[0], texture[0], 2D;
+MUL		R0, R0, R2.y;
+MUL		result.color, R0, fragment.color;
+
+END

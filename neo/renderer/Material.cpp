@@ -35,6 +35,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "sound/sound.h"
 
 #include "renderer/Material.h"
+#include "renderer/MaterialETQW.h"
+#include "renderer/SurfaceTypeMap.h"
+
 
 /*
 
@@ -80,6 +83,10 @@ idMaterial::CommonInit
 =============
 */
 void idMaterial::CommonInit() {
+	etqwSurfaceType.Clear();
+	etqwSurfaceTypeMap = NULL;
+	etqwMegaTexture.Clear();
+	etqwPortalFlags = 0;
 	desc = "<none>";
 	renderBump = "";
 	contentFlags = CONTENTS_SOLID;
@@ -100,7 +107,14 @@ void idMaterial::CommonInit() {
 	editorImage = NULL;
 	lightFalloffImage = NULL;
 	shouldCreateBackSides = false;
+	etqwFoliage = false;
+	etqwWater = false;
+	etqwLitSmoke = false;
+	etqwMegaTextureStage = false;
+	etqwGrassTimes[0] = etqwGrassTimes[1] = etqwGrassTimes[2] = etqwGrassTimes[3] = -1;
 	entityGui = 0;
+	etqwRefractableFog = false;
+	etqwFogEnterPowerRegister = -1;
 	fogLight = false;
 	blendLight = false;
 	ambientLight = false;
@@ -247,7 +261,15 @@ static const infoParm_t	infoParms[] = {
 	{"aasobstacle",	0,	0,	CONTENTS_AAS_OBSTACLE },// used to compile an obstacle into AAS that can be enabled/disabled
 	{"flashlight_trigger",	0,	0,	CONTENTS_FLASHLIGHT_TRIGGER }, // used for triggers that are activated by the flashlight
 	{"nonsolid",	1,	0,	0 },					// clears the solid flag
-	{"nullNormal",	0,	SURF_NULLNORMAL,0 },		// renderbump will draw as 0x80 0x80 0x80
+	{"vehicleclip",	1,	0,	CONTENTS_VEHICLECLIP },
+	{"crosshairclip",1,	0,	CONTENTS_CROSSHAIRSOLID },
+	{"flyerhiveclip",1,	0,	0 },
+	{"walkerclip",	1,	0,	0 },
+	{"shadowcollision",1,0,	0 },
+	{"rendermodelclip",1,0,	CONTENTS_RENDERMODEL },
+	{"projectileclip",1,0,	CONTENTS_PROJECTILE },
+	{"nullNormal",	0,	SURF_NULLNORMAL,0 },
+	{"noplant",		0,	SURF_NOPLANT,	0 },		// renderbump will draw as 0x80 0x80 0x80
 
 	// utility relevant attributes
 	{"areaportal",	1,	0,	CONTENTS_AREAPORTAL },	// divides areas
@@ -364,8 +386,33 @@ void idMaterial::ParseSort( idLexer &src ) {
 		sort = SS_POST_PROCESS;
 	} else if ( !token.Icmp( "portalSky" ) ) {
 		sort = SS_PORTAL_SKY;
+	}
+	else if ( !token.Icmp( "opaqueFirst" ) || !token.Icmp( "opaqueNearer" ) || !token.Icmp( "opaqueNearest" ) ) {
+		sort = SS_OPAQUE;
+	} else if ( !token.Icmp( "gui" ) ) {
+		sort = SS_DECAL;
+	} else if ( !token.Icmp( "refractable" ) ) {
+		sort = SS_DECAL + 0.6f;
+	} else if ( !token.Icmp( "refraction" ) ) {
+		sort = SS_DECAL + 0.7f;
+	} else if ( !token.Icmp( "farPreAtmos" ) ) {
+		sort = SS_DECAL + 0.8f;
+	} else if ( !token.Icmp( "mediumPreAtmos" ) ) {
+		sort = SS_DECAL + 0.85f;
+	} else if ( !token.Icmp( "closePreAtmos" ) ) {
+		sort = SS_DECAL + 0.9f;
+	} else if ( !token.Icmp( "atmosphere" ) ) {
+		sort = SS_FAR;
 	} else {
+		static const float etqwSorts[17] = {
+			SS_OPAQUE, SS_OPAQUE + 0.1f, SS_OPAQUE + 0.2f, SS_OPAQUE + 0.3f, SS_DECAL, SS_DECAL,
+			SS_DECAL + 0.6f, SS_DECAL + 0.7f, SS_DECAL + 0.8f, SS_DECAL + 0.85f, SS_DECAL + 0.9f,
+			SS_FAR, SS_FAR, SS_MEDIUM, SS_CLOSE, SS_ALMOST_NEAREST, SS_NEAREST
+		};
 		sort = atof( token );
+		if ( sort >= 0.0f && sort < 17.0f ) {
+			sort = etqwSorts[ (int)sort ];
+		}
 	}
 }
 
@@ -615,6 +662,26 @@ int idMaterial::ParseTerm( idLexer &src ) {
 		return EmitOp( 0, 0, OP_TYPE_SOUND );
 	}
 
+	if ( token == "!" ) {
+		a = ParseTerm( src );
+		return EmitOp( a, GetExpressionConstant( 0 ), OP_TYPE_EQ );
+	}
+
+	if ( !token.Icmp( "cvar" ) ) {
+		bool negate = false;
+		src.ReadToken( &token );
+		if ( token == "!" ) {
+			negate = true;
+			src.ReadToken( &token );
+		}
+		const idCVar *cvar = cvarSystem->Find( token.c_str() );
+		float value = cvar ? cvar->GetFloat() : 0.0f;
+		if ( negate ) {
+			value = ( value == 0.0f ) ? 1.0f : 0.0f;
+		}
+		return GetExpressionConstant( value );
+	}
+
 	// parse negative numbers
 	if ( token == "-" ) {
 		src.ReadToken( &token );
@@ -628,6 +695,52 @@ int idMaterial::ParseTerm( idLexer &src ) {
 
 	if ( token.type == TT_NUMBER || token == "." || token == "-" ) {
 		return GetExpressionConstant( (float) token.GetFloatValue() );
+	}
+
+	if ( !token.Icmp( "sun_r" ) ) {
+		pd->registersAreConstant = false;
+		return EXP_REG_GLOBAL4;
+	}
+	if ( !token.Icmp( "sun_g" ) ) {
+		pd->registersAreConstant = false;
+		return EXP_REG_GLOBAL5;
+	}
+	if ( !token.Icmp( "sun_b" ) ) {
+		pd->registersAreConstant = false;
+		return EXP_REG_GLOBAL6;
+	}
+	if ( !token.Icmp( "desat_sun_r" ) ) {
+		pd->registersAreConstant = false;
+		return EXP_REG_GLOBAL0;
+	}
+	if ( !token.Icmp( "desat_sun_g" ) ) {
+		pd->registersAreConstant = false;
+		return EXP_REG_GLOBAL1;
+	}
+	if ( !token.Icmp( "desat_sun_b" ) ) {
+		pd->registersAreConstant = false;
+		return EXP_REG_GLOBAL7;
+	}
+	if ( !token.Icmp( "wind_x" ) ) {
+		pd->registersAreConstant = false;
+		return EXP_REG_GLOBAL2;
+	}
+	if ( !token.Icmp( "wind_y" ) ) {
+		pd->registersAreConstant = false;
+		return EXP_REG_GLOBAL3;
+	}
+	if ( !token.Icmp( "lightscale" ) ) {
+		return GetExpressionConstant( 2.0f );
+	}
+	if ( !token.Icmp( "sun_z" ) || !token.Icmp( "shaderQuality" ) || !token.Icmp( "haloscale" ) ) {
+		return GetExpressionConstant( 1.0f );
+	}
+	if ( !token.Icmp( "randf" ) ) {
+		return GetExpressionConstant( 0.5f );
+	}
+	if ( !token.Icmp( "sun_x" ) || !token.Icmp( "sun_y" ) || !token.Icmp( "halobias" ) || !token.Icmp( "sun_azimuth" ) ||
+		!token.Icmp( "nighttime" ) ) {
+		return GetExpressionConstant( 0.0f );
 	}
 
 	// see if it is a table name
@@ -838,6 +951,10 @@ void idMaterial::ParseBlend( idLexer &src, shaderStage_t *stage ) {
 		stage->drawStateBits = GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO;
 		return;
 	}
+	if ( !token.Icmp( "screen" ) ) {
+		stage->drawStateBits = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE_MINUS_SRC_COLOR;
+		return;
+	}
 	if (  !token.Icmp( "none" ) ) {
 		// none is used when defining an alpha mask that doesn't draw
 		stage->drawStateBits = GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE;
@@ -985,6 +1102,14 @@ void idMaterial::ParseFragmentMap( idLexer &src, newShaderStage_t *newStage ) {
 			trp = TR_REPEAT;
 			continue;
 		}
+		if ( !token.Icmp( "clamp_x" ) ) {
+			trp = TR_CLAMP_Y;
+			continue;
+		}
+		if ( !token.Icmp( "clamp_y" ) ) {
+			trp = TR_CLAMP_X;
+			continue;
+		}
 		if ( !token.Icmp( "zeroclamp" ) ) {
 			trp = TR_CLAMP_TO_ZERO;
 			continue;
@@ -1065,6 +1190,265 @@ void idMaterial::MultiplyTextureMatrix( textureStage_t *ts, int registers[2][3] 
 
 }
 
+void R_ParseImageOptions( idLexer &src, textureFilter_t &tf, textureRepeat_t &trp, textureDepth_t &td, bool &allowPicmip, cubeFiles_t *cubeMap ) {
+	idToken token;
+	while ( src.ReadTokenOnLine( &token ) ) {
+		if ( !token.Icmp( "picmip" ) ) {
+			src.ParseInt();
+			continue;
+		}
+		if ( !token.Icmp( "nopicmip" ) ) {
+			allowPicmip = false;
+			continue;
+		}
+		if ( !token.Icmp( "linear" ) ) {
+			tf = TF_LINEAR;
+			continue;
+		}
+		if ( !token.Icmp( "nearest" ) ) {
+			tf = TF_NEAREST;
+			continue;
+		}
+		if ( !token.Icmp( "clamp" ) ) {
+			trp = TR_CLAMP;
+			continue;
+		}
+		if ( !token.Icmp( "noclamp" ) ) {
+			trp = TR_REPEAT;
+			continue;
+		}
+		if ( !token.Icmp( "zeroclamp" ) || !token.Icmp( "alphazeroclamp" ) ) {
+			trp = TR_CLAMP_TO_ZERO;
+			continue;
+		}
+		if ( !token.Icmp( "highquality" ) || !token.Icmp( "uncompressed" ) || !token.Icmp( "forceHighQuality" ) ) {
+			td = TD_HIGH_QUALITY;
+			continue;
+		}
+		if ( !token.Icmp( "partialLoad" ) || !token.Icmp( "imageLod" ) || !token.Icmp( "waternormal" ) || !token.Icmp( "halfSphereMap" ) ) {
+			continue;
+		}
+		if ( !token.Icmp( "picmipmin" ) ) {
+			src.ParseInt();
+			continue;
+		}
+		if ( !token.Icmp( "anisotropy" ) || !token.Icmp( "minLod" ) || !token.Icmp( "maxLod" ) ) {
+			src.ParseFloat();
+			continue;
+		}
+		if ( !token.Icmp( "colormipmaps" ) ) {
+			float colors[2][4];
+			src.Parse2DMatrix( 2, 4, colors[0] );
+			continue;
+		}
+		if ( !token.Icmp( "linearNearest" ) ) {
+			tf = TF_LINEAR;
+			continue;
+		}
+		if ( !token.Icmp( "clamp_x" ) ) {
+			trp = TR_CLAMP_Y;
+			continue;
+		}
+		if ( !token.Icmp( "clamp_y" ) ) {
+			trp = TR_CLAMP_X;
+			continue;
+		}
+		if ( !token.Icmp( "mirror" ) || !token.Icmp( "mirror_x" ) || !token.Icmp( "mirror_y" ) ) {
+			trp = TR_REPEAT;
+			continue;
+		}
+		if ( !token.Icmp( "bumpMap" ) ) {
+			td = TD_BUMP;
+			continue;
+		}
+		if ( !token.Icmp( "diffuseMap" ) ) {
+			td = TD_DIFFUSE;
+			continue;
+		}
+		if ( !token.Icmp( "specularMap" ) ) {
+			td = TD_SPECULAR;
+			continue;
+		}
+		if ( cubeMap && !token.Icmp( "cubeMap" ) ) {
+			*cubeMap = CF_NATIVE;
+			continue;
+		}
+		if ( cubeMap && !token.Icmp( "cameraCubeMap" ) ) {
+			*cubeMap = CF_CAMERA;
+			continue;
+		}
+		src.UnreadToken( &token );
+		break;
+	}
+}
+
+static void R_SkipRestOfStatement( idLexer &src, bool nextLineBrace = true ) {
+	idToken token;
+	while ( src.ReadTokenOnLine( &token ) ) {
+		if ( token == "{" ) {
+			src.UnreadToken( &token );
+			src.SkipBracedSection();
+			return;
+		}
+	}
+	if ( nextLineBrace && src.ReadToken( &token ) ) {
+		if ( token == "{" ) {
+			src.UnreadToken( &token );
+			src.SkipBracedSection();
+		} else {
+			src.UnreadToken( &token );
+		}
+	}
+}
+
+static stageLighting_t R_LightingMapKeyword( const idToken &token ) {
+	if ( !token.Icmp( "diffusemap" ) ) {
+		return SL_DIFFUSE;
+	}
+	if ( !token.Icmp( "bumpmap" ) ) {
+		return SL_BUMP;
+	}
+	if ( !token.Icmp( "specularmap" ) ) {
+		return SL_SPECULAR;
+	}
+	return SL_AMBIENT;
+}
+
+static int R_CountStageLightingMaps( const char *text, int length ) {
+	idLexer src( LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_NOSTRINGESCAPECHARS | LEXFL_ALLOWPATHNAMES );
+	src.LoadMemory( text, length, "stage" );
+	idToken token;
+	int depth = 0;
+	int count = 0;
+	bool strogg = false;
+	while ( src.ReadToken( &token ) ) {
+		if ( token == "{" ) {
+			depth++;
+		} else if ( token == "}" ) {
+			depth--;
+		} else if ( depth == 1 && ( R_LightingMapKeyword( token ) != SL_AMBIENT || !token.Icmp( "selfIllumMap" ) ) ) {
+			count++;
+		} else if ( depth == 1 && !token.Icmp( "program" ) && src.ReadTokenOnLine( &token ) ) {
+			if ( !token.Icmpn( "water/", 6 ) ) {
+				return 0;
+			}
+			if ( !token.Icmp( "sfx/littrail" ) || !token.Icmpn( "sfx/litsmoke", 12 ) || !token.Icmpn( "heatHaze", 8 ) ) {
+				return 0;
+			}
+			if ( R_EtqwProgramIsOnePass( token ) ) {
+				return 0;
+			}
+			strogg = !token.Icmpn( "interaction/strogg", 18 );
+		}
+	}
+	return count && strogg ? count + 1 : count;
+}
+
+bool idMaterial::ParseTextureTransform( const idToken &token, idLexer &src, textureStage_t *ts ) {
+	int		a, b;
+	int		matrix[2][3];
+
+	if ( !token.Icmp( "scroll" ) || !token.Icmp( "translate" ) ) {
+		a = ParseExpression( src );
+		MatchToken( src, "," );
+		b = ParseExpression( src );
+		matrix[0][0] = GetExpressionConstant( 1 );
+		matrix[0][1] = GetExpressionConstant( 0 );
+		matrix[0][2] = a;
+		matrix[1][0] = GetExpressionConstant( 0 );
+		matrix[1][1] = GetExpressionConstant( 1 );
+		matrix[1][2] = b;
+
+		MultiplyTextureMatrix( ts, matrix );
+		return true;
+	}
+	if ( !token.Icmp( "scale" ) ) {
+		a = ParseExpression( src );
+		MatchToken( src, "," );
+		b = ParseExpression( src );
+		// this just scales without a centering
+		matrix[0][0] = a;
+		matrix[0][1] = GetExpressionConstant( 0 );
+		matrix[0][2] = GetExpressionConstant( 0 );
+		matrix[1][0] = GetExpressionConstant( 0 );
+		matrix[1][1] = b;
+		matrix[1][2] = GetExpressionConstant( 0 );
+
+		MultiplyTextureMatrix( ts, matrix );
+		return true;
+	}
+	if ( !token.Icmp( "centerScale" ) ) {
+		a = ParseExpression( src );
+		MatchToken( src, "," );
+		b = ParseExpression( src );
+		// this subtracts 0.5, then scales, then adds 0.5
+		matrix[0][0] = a;
+		matrix[0][1] = GetExpressionConstant( 0 );
+		matrix[0][2] = EmitOp( GetExpressionConstant( 0.5 ), EmitOp( GetExpressionConstant( 0.5 ), a, OP_TYPE_MULTIPLY ), OP_TYPE_SUBTRACT );
+		matrix[1][0] = GetExpressionConstant( 0 );
+		matrix[1][1] = b;
+		matrix[1][2] = EmitOp( GetExpressionConstant( 0.5 ), EmitOp( GetExpressionConstant( 0.5 ), b, OP_TYPE_MULTIPLY ), OP_TYPE_SUBTRACT );
+
+		MultiplyTextureMatrix( ts, matrix );
+		return true;
+	}
+	if ( !token.Icmp( "shear" ) ) {
+		a = ParseExpression( src );
+		MatchToken( src, "," );
+		b = ParseExpression( src );
+		// this subtracts 0.5, then shears, then adds 0.5
+		matrix[0][0] = GetExpressionConstant( 1 );
+		matrix[0][1] = a;
+		matrix[0][2] = EmitOp( GetExpressionConstant( -0.5 ), a, OP_TYPE_MULTIPLY );
+		matrix[1][0] = b;
+		matrix[1][1] = GetExpressionConstant( 1 );
+		matrix[1][2] = EmitOp( GetExpressionConstant( -0.5 ), b, OP_TYPE_MULTIPLY );
+
+		MultiplyTextureMatrix( ts, matrix );
+		return true;
+	}
+	if ( !token.Icmp( "rotate" ) ) {
+		const idDeclTable *table;
+		int		sinReg, cosReg;
+
+		// in cycles
+		a = ParseExpression( src );
+
+		table = static_cast<const idDeclTable *>( declManager->FindType( DECL_TABLE, "sinTable", false ) );
+		if ( !table ) {
+			common->Warning( "no sinTable for rotate defined" );
+			SetMaterialFlag( MF_DEFAULTED );
+			return true;
+		}
+		sinReg = EmitOp( table->Index(), a, OP_TYPE_TABLE );
+
+		table = static_cast<const idDeclTable *>( declManager->FindType( DECL_TABLE, "cosTable", false ) );
+		if ( !table ) {
+			common->Warning( "no cosTable for rotate defined" );
+			SetMaterialFlag( MF_DEFAULTED );
+			return true;
+		}
+		cosReg = EmitOp( table->Index(), a, OP_TYPE_TABLE );
+
+		// this subtracts 0.5, then rotates, then adds 0.5
+		matrix[0][0] = cosReg;
+		matrix[0][1] = EmitOp( GetExpressionConstant( 0 ), sinReg, OP_TYPE_SUBTRACT );
+		matrix[0][2] = EmitOp( EmitOp( EmitOp( GetExpressionConstant( -0.5 ), cosReg, OP_TYPE_MULTIPLY ),
+									EmitOp( GetExpressionConstant( 0.5 ), sinReg, OP_TYPE_MULTIPLY ), OP_TYPE_ADD ),
+									GetExpressionConstant( 0.5 ), OP_TYPE_ADD );
+
+		matrix[1][0] = sinReg;
+		matrix[1][1] = cosReg;
+		matrix[1][2] = EmitOp( EmitOp( EmitOp( GetExpressionConstant( -0.5 ), sinReg, OP_TYPE_MULTIPLY ),
+									EmitOp( GetExpressionConstant( -0.5 ), cosReg, OP_TYPE_MULTIPLY ), OP_TYPE_ADD ),
+									GetExpressionConstant( 0.5 ), OP_TYPE_ADD );
+
+		MultiplyTextureMatrix( ts, matrix );
+		return true;
+	}
+	return false;
+}
+
 /*
 =================
 idMaterial::ParseStage
@@ -1081,7 +1465,7 @@ An open brace has been parsed
 
 =================
 */
-void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
+void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault, int lightingMapSelect ) {
 	idToken				token;
 	const char			*str;
 	shaderStage_t		*ss;
@@ -1092,9 +1476,8 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 	cubeFiles_t			cubeMap;
 	bool				allowPicmip;
 	char				imageName[MAX_IMAGE_NAME];
-	int					a, b;
-	int					matrix[2][3];
 	newShaderStage_t	newStage;
+	textureStage_t		etqwMatrices[3];
 
 	if ( numStages >= MAX_SHADER_STAGES ) {
 		SetMaterialFlag( MF_DEFAULTED );
@@ -1108,11 +1491,15 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 	cubeMap = CF_2D;
 
 	imageName[0] = 0;
+	int lightingMapCount = 0;
+	bool selfIllum = false;
+	etqwStageParse_t	etqw;
 
 	memset( &newStage, 0, sizeof( newStage ) );
 
 	ss = &pd->parseStages[numStages];
 	ts = &ss->texture;
+	memset( etqwMatrices, 0, sizeof( etqwMatrices ) );
 
 	ClearStage( ss );
 
@@ -1130,6 +1517,10 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 			break;
 		}
 
+		if ( ParseEtqwProgramToken( src, token, etqw, newStage, imageName ) ) {
+			continue;
+		}
+
 		//BSM Nerve: Added for stage naming in the material editor
 		if( !token.Icmp( "name") ) {
 			src.SkipRestOfLine();
@@ -1142,9 +1533,163 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 			continue;
 		}
 
-		if (  !token.Icmp( "map" ) ) {
+		if ( !token.Icmp( "fogEnterMap" ) ) {
+			R_ParsePastImageProgram( src );
+			continue;
+		}
+		if (  !token.Icmp( "map" ) || !token.Icmp( "lightProjectionMap" ) || !token.Icmp( "fogMap" ) ) {
+			R_ParseImageOptions( src, tf, trp, td, allowPicmip, &cubeMap );
 			str = R_ParsePastImageProgram( src );
 			idStr::Copynz( imageName, str, sizeof( imageName ) );
+			continue;
+		}
+
+		if ( !etqw.program.Icmp( "water/shoreline_froth" ) && R_LightingMapKeyword( token ) != SL_AMBIENT ) {
+			const bool diffuse = R_LightingMapKeyword( token ) == SL_DIFFUSE;
+			R_ParseImageOptions( src, tf, trp, td, allowPicmip, NULL );
+			str = R_ParsePastImageProgram( src );
+			if ( diffuse ) {
+				idStr::Copynz( imageName, str, sizeof( imageName ) );
+			}
+			continue;
+		}
+
+		if ( R_LightingMapKeyword( token ) != SL_AMBIENT ) {
+			stageLighting_t lighting = R_LightingMapKeyword( token );
+			textureFilter_t	mapTf = tf;
+			textureRepeat_t	mapTrp = trp;
+			textureDepth_t	mapTd = td;
+			bool mapPicmip = allowPicmip;
+			R_ParseImageOptions( src, mapTf, mapTrp, mapTd, mapPicmip, NULL );
+			str = R_ParsePastImageProgram( src );
+			if ( lighting == SL_BUMP ) {
+				etqw.bumpName = str;
+			} else if ( lighting == SL_DIFFUSE ) {
+				etqw.diffuseName = str;
+			} else if ( lighting == SL_SPECULAR ) {
+				etqw.specularName = str;
+			}
+			if ( lightingMapCount == lightingMapSelect || lightingMapSelect < 0 ) {
+				idStr::Copynz( imageName, str, sizeof( imageName ) );
+				ss->lighting = lighting;
+				tf = mapTf;
+				trp = mapTrp;
+				td = mapTd;
+				allowPicmip = mapPicmip;
+			}
+			lightingMapCount++;
+			continue;
+		}
+
+		if ( !token.Icmp( "grass_times" ) ) {
+			for ( int i = 0; i < 4; i++ ) {
+				etqwGrassTimes[i] = ParseExpression( src );
+				if ( i == 3 ) {
+					break;
+				}
+				src.ReadTokenOnLine( &token );
+				if ( token.Icmp( "," ) ) {
+					src.UnreadToken( &token );
+					for ( int j = i + 1; j < 4; j++ ) {
+						etqwGrassTimes[j] = GetExpressionConstant( 0.0f );
+					}
+					break;
+				}
+			}
+			continue;
+		}
+
+		if ( !token.Icmp( "selfIllumMap" ) ) {
+			textureFilter_t	mapTf = tf;
+			textureRepeat_t	mapTrp = trp;
+			textureDepth_t	mapTd = td;
+			bool mapPicmip = allowPicmip;
+			R_ParseImageOptions( src, mapTf, mapTrp, mapTd, mapPicmip, NULL );
+			str = R_ParsePastImageProgram( src );
+			if ( lightingMapCount == lightingMapSelect ) {
+				idStr::Copynz( imageName, str, sizeof( imageName ) );
+				ss->lighting = SL_AMBIENT;
+				tf = mapTf;
+				trp = mapTrp;
+				td = mapTd;
+				allowPicmip = mapPicmip;
+				selfIllum = true;
+			}
+			lightingMapCount++;
+			continue;
+		}
+
+		if ( !token.Icmp( "mask" ) || !token.Icmp( "bumpDetailMap" ) || !token.Icmp( "diffuseDetailMap" ) ||
+			!token.Icmp( "specDetailMap" ) || !token.Icmp( "detailWeightMap" ) ||
+			!token.Icmp( "environmentMap" ) ) {
+			textureFilter_t	dummyTf = tf;
+			textureRepeat_t	dummyTrp = trp;
+			textureDepth_t	dummyTd = td;
+			bool dummyPicmip = allowPicmip;
+			R_ParseImageOptions( src, dummyTf, dummyTrp, dummyTd, dummyPicmip, NULL );
+			str = R_ParsePastImageProgram( src );
+			if ( !token.Icmp( "bumpDetailMap" ) ) {
+				etqw.bumpDetailName = str;
+			} else if ( !token.Icmp( "specDetailMap" ) ) {
+				etqw.specDetailName = str;
+			} else if ( !token.Icmp( "diffuseDetailMap" ) ) {
+				etqw.diffuseDetailName = str;
+			} else if ( !token.Icmp( "detailWeightMap" ) ) {
+				etqw.detailWeightName = str;
+			}
+			continue;
+		}
+
+		if ( !token.Icmp( "detailMult" ) ) {
+			for ( int i = 0; i < 4; i++ ) {
+				etqw.detailMult[i] = ParseExpression( src );
+				if ( !src.CheckTokenString( "," ) ) {
+					break;
+				}
+			}
+			continue;
+		}
+
+		if ( !token.Icmp( "picmip" ) ) {
+			src.ParseInt();
+			continue;
+		}
+
+		if ( !token.Icmp( "program" ) ) {
+			src.ReadTokenOnLine( &token );
+			etqw.program = token;
+			if ( !etqw.program.Icmpn( "stuff/grass", 11 ) ) {
+				SetMaterialFlag( MF_ETQW_GRASS );
+			}
+			continue;
+		}
+
+		if ( !token.Icmp( "alphaToCoverage" ) || !token.Icmp( "writeDepth" ) || !token.Icmp( "vertexAlpha" ) ) {
+			continue;
+		}
+
+		if ( !token.Icmp( "parameters" ) ) {
+			src.ReadRestOfLine( etqw.parameters );
+			continue;
+		}
+
+		if ( fogLight && !token.Icmp( "specularPower" ) ) {
+			etqwFogEnterPowerRegister = ParseExpression( src );
+			continue;
+		}
+
+		if ( !token.Icmp( "destinationBuffer" ) ) {
+			ss->etqwPostProcessBuffer = true;
+			R_SkipRestOfStatement( src );
+			continue;
+		}
+
+		if ( !token.Icmp( "parameters2" ) ||
+			!token.Icmp( "cullFace" ) || !token.Icmp( "depthFunc" ) ||
+			!token.Icmp( "destinationBuffer" ) || !token.Icmp( "deformScroll" ) || !token.Icmp( "vertexParmBinding" ) ||
+			!token.Icmp( "fragmentParmBinding" ) || !token.Icmp( "fragmentParm" ) || !token.Icmp( "fragmentMapBinding" ) ||
+			!token.Icmp( "specularPower" ) || !token.Icmp( "fillMode" ) || !token.Icmp( "clusterTransform" ) ) {
+			R_SkipRestOfStatement( src );
 			continue;
 		}
 
@@ -1310,102 +1855,31 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 			}
 			continue;
 		}
-		if ( !token.Icmp( "scroll" ) || !token.Icmp( "translate" ) ) {
-			a = ParseExpression( src );
-			MatchToken( src, "," );
-			b = ParseExpression( src );
-			matrix[0][0] = GetExpressionConstant( 1 );
-			matrix[0][1] = GetExpressionConstant( 0 );
-			matrix[0][2] = a;
-			matrix[1][0] = GetExpressionConstant( 0 );
-			matrix[1][1] = GetExpressionConstant( 1 );
-			matrix[1][2] = b;
-
-			MultiplyTextureMatrix( ts, matrix );
+		if ( ParseTextureTransform( token, src, ts ) ) {
 			continue;
 		}
-		if ( !token.Icmp( "scale" ) ) {
-			a = ParseExpression( src );
-			MatchToken( src, "," );
-			b = ParseExpression( src );
-			// this just scales without a centering
-			matrix[0][0] = a;
-			matrix[0][1] = GetExpressionConstant( 0 );
-			matrix[0][2] = GetExpressionConstant( 0 );
-			matrix[1][0] = GetExpressionConstant( 0 );
-			matrix[1][1] = b;
-			matrix[1][2] = GetExpressionConstant( 0 );
 
-			MultiplyTextureMatrix( ts, matrix );
-			continue;
-		}
-		if ( !token.Icmp( "centerScale" ) ) {
-			a = ParseExpression( src );
-			MatchToken( src, "," );
-			b = ParseExpression( src );
-			// this subtracts 0.5, then scales, then adds 0.5
-			matrix[0][0] = a;
-			matrix[0][1] = GetExpressionConstant( 0 );
-			matrix[0][2] = EmitOp( GetExpressionConstant( 0.5 ), EmitOp( GetExpressionConstant( 0.5 ), a, OP_TYPE_MULTIPLY ), OP_TYPE_SUBTRACT );
-			matrix[1][0] = GetExpressionConstant( 0 );
-			matrix[1][1] = b;
-			matrix[1][2] = EmitOp( GetExpressionConstant( 0.5 ), EmitOp( GetExpressionConstant( 0.5 ), b, OP_TYPE_MULTIPLY ), OP_TYPE_SUBTRACT );
-
-			MultiplyTextureMatrix( ts, matrix );
-			continue;
-		}
-		if ( !token.Icmp( "shear" ) ) {
-			a = ParseExpression( src );
-			MatchToken( src, "," );
-			b = ParseExpression( src );
-			// this subtracts 0.5, then shears, then adds 0.5
-			matrix[0][0] = GetExpressionConstant( 1 );
-			matrix[0][1] = a;
-			matrix[0][2] = EmitOp( GetExpressionConstant( -0.5 ), a, OP_TYPE_MULTIPLY );
-			matrix[1][0] = b;
-			matrix[1][1] = GetExpressionConstant( 1 );
-			matrix[1][2] = EmitOp( GetExpressionConstant( -0.5 ), b, OP_TYPE_MULTIPLY );
-
-			MultiplyTextureMatrix( ts, matrix );
-			continue;
-		}
-		if ( !token.Icmp( "rotate" ) ) {
-			const idDeclTable *table;
-			int		sinReg, cosReg;
-
-			// in cycles
-			a = ParseExpression( src );
-
-			table = static_cast<const idDeclTable *>( declManager->FindType( DECL_TABLE, "sinTable", false ) );
-			if ( !table ) {
-				common->Warning( "no sinTable for rotate defined" );
-				SetMaterialFlag( MF_DEFAULTED );
-				return;
+		if ( !token.Icmp( "textureMatrix" ) ) {
+			idToken name;
+			src.ReadToken( &name );
+			int which = -1;
+			if ( !name.Icmp( "diffuseMatrix" ) ) {
+				which = 0;
+			} else if ( !name.Icmp( "bumpMatrix" ) ) {
+				which = 1;
+			} else if ( !name.Icmp( "specularMatrix" ) ) {
+				which = 2;
 			}
-			sinReg = EmitOp( table->Index(), a, OP_TYPE_TABLE );
-
-			table = static_cast<const idDeclTable *>( declManager->FindType( DECL_TABLE, "cosTable", false ) );
-			if ( !table ) {
-				common->Warning( "no cosTable for rotate defined" );
-				SetMaterialFlag( MF_DEFAULTED );
-				return;
+			if ( !src.ExpectTokenString( "{" ) ) {
+				continue;
 			}
-			cosReg = EmitOp( table->Index(), a, OP_TYPE_TABLE );
+			while ( src.ReadToken( &token ) && token != "}" ) {
+				if ( which < 0 || !ParseTextureTransform( token, src, &etqwMatrices[which] ) ) {
+					R_SkipRestOfStatement( src );
+				}
+			}
 
-			// this subtracts 0.5, then rotates, then adds 0.5
-			matrix[0][0] = cosReg;
-			matrix[0][1] = EmitOp( GetExpressionConstant( 0 ), sinReg, OP_TYPE_SUBTRACT );
-			matrix[0][2] = EmitOp( EmitOp( EmitOp( GetExpressionConstant( -0.5 ), cosReg, OP_TYPE_MULTIPLY ),
-										EmitOp( GetExpressionConstant( 0.5 ), sinReg, OP_TYPE_MULTIPLY ), OP_TYPE_ADD ),
-										GetExpressionConstant( 0.5 ), OP_TYPE_ADD );
 
-			matrix[1][0] = sinReg;
-			matrix[1][1] = cosReg;
-			matrix[1][2] = EmitOp( EmitOp( EmitOp( GetExpressionConstant( -0.5 ), sinReg, OP_TYPE_MULTIPLY ),
-										EmitOp( GetExpressionConstant( -0.5 ), cosReg, OP_TYPE_MULTIPLY ), OP_TYPE_ADD ),
-										GetExpressionConstant( 0.5 ), OP_TYPE_ADD );
-
-			MultiplyTextureMatrix( ts, matrix );
 			continue;
 		}
 
@@ -1517,18 +1991,19 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 		}
 		if ( !token.Icmp( "megaTexture" ) ) {
 			if ( src.ReadTokenOnLine( &token ) ) {
-				newStage.megaTexture = new idMegaTexture;
-				if ( !newStage.megaTexture->InitFromMegaFile( token.c_str() ) ) {
-					delete newStage.megaTexture;
-					SetMaterialFlag( MF_DEFAULTED );
-					continue;
-				}
-				newStage.vertexProgram = R_FindARBProgram( GL_VERTEX_PROGRAM_ARB, "megaTexture.vfp" );
-				newStage.fragmentProgram = R_FindARBProgram( GL_FRAGMENT_PROGRAM_ARB, "megaTexture.vfp" );
-				continue;
+				idStr megaImage;
+				R_MegaTextureImageName( token.c_str(), megaImage );
+				idStr::Copynz( imageName, megaImage.c_str(), sizeof( imageName ) );
+				ss->lighting = SL_AMBIENT;
+				trp = TR_CLAMP;
+				td = TD_DIFFUSE;
+				allowPicmip = false;
+				newStage.vertexProgram = R_FindARBProgram( GL_VERTEX_PROGRAM_ARB, "etqw_megatexture.vfp" );
+				newStage.fragmentProgram = R_FindARBProgram( GL_FRAGMENT_PROGRAM_ARB, "etqw_megatexture.vfp" );
+				newStage.etqwMegaTexture = true;
 			}
+			continue;
 		}
-
 
 		if ( !token.Icmp( "vertexParm" ) ) {
 			ParseVertexParm( src, &newStage );
@@ -1541,16 +2016,16 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 		}
 
 
-		common->Warning( "unknown token '%s' in material '%s'", token.c_str(), GetName() );
-		SetMaterialFlag( MF_DEFAULTED );
-		return;
+		common->DPrintf( "unknown token '%s' in material '%s'\n", token.c_str(), GetName() );
+		R_SkipRestOfStatement( src );
 	}
 
 
+	FinishEtqwProgramStage( etqw, ss, newStage, imageName, lightingMapSelect, lightingMapCount );
+
 	// if we are using newStage, allocate a copy of it
 	if ( newStage.fragmentProgram || newStage.vertexProgram ) {
-		ss->newStage = (newShaderStage_t *)Mem_Alloc( sizeof( newStage ) );
-		*(ss->newStage) = newStage;
+		ss->newStage = R_AllocNewStage( newStage );
 	}
 
 	// successfully parsed a stage
@@ -1575,6 +2050,9 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 
 	// now load the image with all the parms we parsed
 	if ( imageName[0] ) {
+		if ( !idStr::Icmpn( imageName, "_postProcessBuffer", 18 ) ) {
+			ss->etqwPostProcessBuffer = true;
+		}
 		ts->image = globalImages->ImageFromFile( imageName, tf, allowPicmip, trp, td, cubeMap );
 		if ( !ts->image ) {
 			ts->image = globalImages->defaultImage;
@@ -1583,6 +2061,18 @@ void idMaterial::ParseStage( idLexer &src, const textureRepeat_t trpDefault ) {
 		common->Warning( "material '%s' had stage with no image", GetName() );
 		ts->image = globalImages->defaultImage;
 	}
+
+	if ( selfIllum ) {
+		ss->drawStateBits = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK;
+	}
+
+
+	const int matrixOf = ss->lighting == SL_BUMP ? 1 : ( ss->lighting == SL_SPECULAR ? 2 : 0 );
+	if ( etqwMatrices[matrixOf].hasMatrix ) {
+		MultiplyTextureMatrix( ts, etqwMatrices[matrixOf].matrix );
+	}
+
+	FinishEtqwImageStage( etqw, ss, newStage );
 }
 
 /*
@@ -1663,6 +2153,14 @@ void idMaterial::ParseDeform( idLexer &src ) {
 			return;
 		}
 		deformDecl = declManager->FindType( DECL_PARTICLE, token.c_str(), true );
+		return;
+	}
+	if ( !token.Icmp( "clusterTransform" ) ) {
+		SetMaterialFlag( MF_ETQW_CLUSTERTRANSFORM );
+		return;
+	}
+	if ( !token.Icmp( "flarevcol" ) || !token.Icmp( "glow" ) ) {
+		src.SkipRestOfLine();
 		return;
 	}
 	src.Warning( "Bad deform type '%s'", token.c_str() );
@@ -1930,6 +2428,13 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 		// foglight
 		else if ( !token.Icmp( "fogLight" ) ) {
 			fogLight = true;
+			if ( src.ReadTokenOnLine( &token ) ) {
+				if ( !token.Icmp( "refractable" ) ) {
+					etqwRefractableFog = true;
+				} else {
+					src.UnreadToken( &token );
+				}
+			}
 			continue;
 		}
 		// blendlight
@@ -2013,8 +2518,23 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 		}
 		// diffusemap for stage shortcut
 		else if ( !token.Icmp( "diffusemap" ) ) {
+			idStr options;
+			idToken option;
+			while ( src.ReadTokenOnLine( &option ) ) {
+				if ( !option.Icmp( "picmip" ) ) {
+					src.ParseInt();
+					continue;
+				}
+				if ( !option.Icmp( "nopicmip" ) || !option.Icmp( "linear" ) || !option.Icmp( "nearest" ) || !option.Icmp( "clamp" ) ||
+					!option.Icmp( "zeroclamp" ) || !option.Icmp( "highquality" ) || !option.Icmp( "uncompressed" ) || !option.Icmp( "partialLoad" ) ) {
+					options += option + " ";
+					continue;
+				}
+				src.UnreadToken( &option );
+				break;
+			}
 			str = R_ParsePastImageProgram( src );
-			idStr::snPrintf( buffer, sizeof( buffer ), "blend diffusemap\nmap %s\n}\n", str );
+			idStr::snPrintf( buffer, sizeof( buffer ), "blend diffusemap\nmap %s %s\n}\n", options.c_str(), str );
 			newSrc.LoadMemory( buffer, strlen(buffer), "diffusemap" );
 			newSrc.SetFlags( LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_NOSTRINGESCAPECHARS | LEXFL_ALLOWPATHNAMES );
 			ParseStage( newSrc, trpDefault );
@@ -2023,8 +2543,23 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 		}
 		// specularmap for stage shortcut
 		else if ( !token.Icmp( "specularmap" ) ) {
+			idStr options;
+			idToken option;
+			while ( src.ReadTokenOnLine( &option ) ) {
+				if ( !option.Icmp( "picmip" ) ) {
+					src.ParseInt();
+					continue;
+				}
+				if ( !option.Icmp( "nopicmip" ) || !option.Icmp( "linear" ) || !option.Icmp( "nearest" ) || !option.Icmp( "clamp" ) ||
+					!option.Icmp( "zeroclamp" ) || !option.Icmp( "highquality" ) || !option.Icmp( "uncompressed" ) || !option.Icmp( "partialLoad" ) ) {
+					options += option + " ";
+					continue;
+				}
+				src.UnreadToken( &option );
+				break;
+			}
 			str = R_ParsePastImageProgram( src );
-			idStr::snPrintf( buffer, sizeof( buffer ), "blend specularmap\nmap %s\n}\n", str );
+			idStr::snPrintf( buffer, sizeof( buffer ), "blend specularmap\nmap %s %s\n}\n", options.c_str(), str );
 			newSrc.LoadMemory( buffer, strlen(buffer), "specularmap" );
 			newSrc.SetFlags( LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_NOSTRINGESCAPECHARS | LEXFL_ALLOWPATHNAMES );
 			ParseStage( newSrc, trpDefault );
@@ -2033,8 +2568,23 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 		}
 		// normalmap for stage shortcut
 		else if ( !token.Icmp( "bumpmap" ) ) {
+			idStr options;
+			idToken option;
+			while ( src.ReadTokenOnLine( &option ) ) {
+				if ( !option.Icmp( "picmip" ) ) {
+					src.ParseInt();
+					continue;
+				}
+				if ( !option.Icmp( "nopicmip" ) || !option.Icmp( "linear" ) || !option.Icmp( "nearest" ) || !option.Icmp( "clamp" ) ||
+					!option.Icmp( "zeroclamp" ) || !option.Icmp( "highquality" ) || !option.Icmp( "uncompressed" ) || !option.Icmp( "partialLoad" ) ) {
+					options += option + " ";
+					continue;
+				}
+				src.UnreadToken( &option );
+				break;
+			}
 			str = R_ParsePastImageProgram( src );
-			idStr::snPrintf( buffer, sizeof( buffer ), "blend bumpmap\nmap %s\n}\n", str );
+			idStr::snPrintf( buffer, sizeof( buffer ), "blend bumpmap\nmap %s %s\n}\n", options.c_str(), str );
 			newSrc.LoadMemory( buffer, strlen(buffer), "bumpmap" );
 			newSrc.SetFlags( LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_NOSTRINGESCAPECHARS | LEXFL_ALLOWPATHNAMES );
 			ParseStage( newSrc, trpDefault );
@@ -2059,14 +2609,70 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 			continue;
 		}
 		else if ( token == "{" ) {
-			// create the new stage
-			ParseStage( src, trpDefault );
+			idStr stageText;
+			src.UnreadToken( &token );
+			src.ParseBracedSectionExact( stageText, -1 );
+			int numLightingMaps = R_CountStageLightingMaps( stageText.c_str(), stageText.Length() );
+			for ( int pass = 0; pass < Max( 1, numLightingMaps ); pass++ ) {
+				idLexer stageSrc( LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_NOSTRINGESCAPECHARS | LEXFL_ALLOWPATHNAMES );
+				stageSrc.LoadMemory( stageText.c_str(), stageText.Length(), GetName(), src.GetLineNum() );
+				idToken brace;
+				stageSrc.ReadToken( &brace );
+				ParseStage( stageSrc, trpDefault, numLightingMaps ? pass : -1 );
+			}
+			continue;
+		}
+		else if ( !token.Icmp( "surfaceType" ) ) {
+			src.ReadTokenOnLine( &token );
+			etqwSurfaceType = token;
+			continue;
+		}
+		else if ( !token.Icmp( "surfaceTypeMap" ) ) {
+			if ( src.ReadTokenOnLine( &token ) ) {
+				etqwSurfaceTypeMap = idSurfaceTypeMap::Find( token );
+			}
+			src.SkipRestOfLine();
+			continue;
+		}
+		else if ( !token.Icmp( "decal" ) || !token.Icmp( "sound" ) ) {
+			src.SkipRestOfLine();
+			continue;
+		}
+		else if ( !token.Icmp( "massive" ) || !token.Icmp( "noAtmosphere" ) || !token.Icmp( "forceAtmosphere" ) ||
+			!token.Icmp( "refractable" ) || !token.Icmp( "vertexPositionOnly" ) || !token.Icmp( "occlusionQuery" ) ||
+			!token.Icmp( "lowrangeuvs" ) || !token.Icmp( "noAtmosphereInteraction" ) || !token.Icmp( "onlyAtmosphereInteraction" ) ||
+			!token.Icmp( "staticOccluder" ) || !token.Icmp( "noSurfaceMerge" ) || !token.Icmp( "noHardwareSkinning" ) ||
+			!token.Icmp( "forceSourceNormals" ) || !token.Icmp( "forceTangents" ) || !token.Icmp( "flipBacksidedNormals" ) ||
+			!token.Icmp( "receivesLightingOnBackSides" ) || !token.Icmp( "shadowsCastOnlyFromStaticObjects" ) ||
+			!token.Icmp( "translucentInteraction" ) || !token.Icmp( "noImplicitStages" ) ||
+			!token.Icmp( "ambientOcclusionLight" ) || !token.Icmp( "shadowMapped" ) || !token.Icmp( "bakedInAtmosLightCol" ) ) {
+			continue;
+		}
+		else if ( !token.Icmp( "portal" ) ) {
+			static const char *portalFlagNames[] = { "vis", "outside", "blockAmbient", "audio", "playzone", "occlusionQuery" };
+			if ( src.ReadTokenOnLine( &token ) ) {
+				int i;
+				for ( i = 0; i < 6; i++ ) {
+					if ( !token.Icmp( portalFlagNames[i] ) ) {
+						etqwPortalFlags |= BIT( i );
+						break;
+					}
+				}
+				if ( i == 6 ) {
+					common->Warning( "unknown portal flag '%s' in '%s'", token.c_str(), GetName() );
+				}
+			}
+			continue;
+		}
+		else if ( !token.Icmp( "megaTexture" ) ) {
+			src.ReadTokenOnLine( &token );
+			etqwMegaTexture = token;
 			continue;
 		}
 		else {
-			common->Warning( "unknown general material parameter '%s' in '%s'", token.c_str(), GetName() );
-			SetMaterialFlag( MF_DEFAULTED );
-			return;
+			common->DPrintf( "unknown general material parameter '%s' in '%s'\n", token.c_str(), GetName() );
+			R_SkipRestOfStatement( src, false );
+			continue;
 		}
 	}
 
@@ -2246,12 +2852,23 @@ bool idMaterial::Parse( const char *text, const int textLength ) {
 		}
 	}
 
+	if ( blendLight ) {
+		for ( i = 0 ; i < numStages ; i++ ) {
+			shaderStage_t	*pStage = &pd->parseStages[i];
+			if ( ( pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == 0 ) {
+				pStage->drawStateBits |= GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE_MINUS_SRC_COLOR;
+			}
+		}
+	}
+
 	// set the drawStateBits depth flags
 	for ( i = 0 ; i < numStages ; i++ ) {
 		shaderStage_t	*pStage = &pd->parseStages[i];
 		if ( sort == SS_POST_PROCESS ) {
 			// post-process effects fill the depth buffer as they draw, so only the
 			// topmost post-process effect is rendered
+			pStage->drawStateBits |= GLS_DEPTHFUNC_LESS;
+		} else if ( pStage->newStage && pStage->newStage->etqwImposter ) {
 			pStage->drawStateBits |= GLS_DEPTHFUNC_LESS;
 		} else if ( coverage == MC_TRANSLUCENT || pStage->ignoreAlphaTest ) {
 			// translucent surfaces can extend past the exactly marked depth buffer
@@ -2314,6 +2931,12 @@ bool idMaterial::Parse( const char *text, const int textLength ) {
 	// see if the registers are completely constant, and don't need to be evaluated
 	// per-surface
 	CheckForConstantRegisters();
+
+	for ( int i = 0; i < numStages; i++ ) {
+		if ( stages[i].newStage && stages[i].newStage->etqwMegaTexture ) {
+			etqwMegaTextureStage = true;
+		}
+	}
 
 	pd = NULL;	// the pointer will be invalid after exiting this function
 

@@ -1,0 +1,19 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+MOV		result.texcoord[0], vertex.texcoord[0];
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+PARAM	scale = { 0.20, 0.11, 0.69, 1.0 };
+TEMP	colorSource, R0;
+
+TEX		colorSource, fragment.texcoord[0], texture[0], 2D;
+MOV		R0.a, colorSource.a;
+DP3		R0.rgb, colorSource, scale;
+LRP		R0.rgb, program.local[4].x, colorSource, R0;
+MUL		result.color, program.local[2], R0;
+
+END

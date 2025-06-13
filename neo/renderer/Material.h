@@ -60,8 +60,10 @@ typedef enum {
 							// but I don't want to risk changing it right now
 	TR_CLAMP_TO_ZERO,		// guarantee 0,0,0,255 edge for projected textures,
 	// set AFTER image format selection
-	TR_CLAMP_TO_ZERO_ALPHA	// guarantee 0 alpha edge for projected textures,
+	TR_CLAMP_TO_ZERO_ALPHA,	// guarantee 0 alpha edge for projected textures,
 	// set AFTER image format selection
+	TR_CLAMP_X,
+	TR_CLAMP_Y
 } textureRepeat_t;
 
 typedef struct {
@@ -190,7 +192,7 @@ typedef enum {
 } stageVertexColor_t;
 
 static const int	MAX_FRAGMENT_IMAGES = 8;
-static const int	MAX_VERTEX_PARMS = 4;
+static const int	MAX_VERTEX_PARMS = 11;
 
 typedef struct {
 	int					vertexProgram;
@@ -202,6 +204,14 @@ typedef struct {
 	idImage *			fragmentProgramImages[MAX_FRAGMENT_IMAGES];
 
 	idMegaTexture		*megaTexture;		// handles all the binding and parameter setting
+	bool				etqwMegaTexture;
+	bool				etqwImposter;
+	bool				etqwLitSmoke;
+	bool				etqwLitTrail;
+	bool				etqwEnvironmentCube;
+	bool				etqwFillLines;
+	bool				etqwSkyGradient;
+	int					etqwCull;
 } newShaderStage_t;
 
 typedef struct {
@@ -218,6 +228,13 @@ typedef struct {
 	float				privatePolygonOffset;	// a per-stage polygon offset
 
 	newShaderStage_t	*newStage;			// vertex / fragment program based stage
+
+	idImage *			etqwBumpDetail;
+	idImage *			etqwSpecDetail;
+	idImage *			etqwDiffuseDetail;
+	idImage *			etqwDetailWeight;
+	int					etqwDetailMult[4];
+	bool				etqwPostProcessBuffer;
 } shaderStage_t;
 
 typedef enum {
@@ -269,7 +286,9 @@ typedef enum {
 	MF_FORCESHADOWS				= BIT(3),
 	MF_NOSELFSHADOW				= BIT(4),
 	MF_NOPORTALFOG				= BIT(5),	// this fog volume won't ever consider a portal fogged out
-	MF_EDITOR_VISIBLE			= BIT(6)	// in use (visible) per editor
+	MF_EDITOR_VISIBLE			= BIT(6),	// in use (visible) per editor
+	MF_ETQW_CLUSTERTRANSFORM	= BIT(7),
+	MF_ETQW_GRASS				= BIT(8)
 } materialFlags_t;
 
 // contents flags, NOTE: make sure to keep the defines in doom_defs.script up to date with these!
@@ -290,6 +309,9 @@ typedef enum {
 	CONTENTS_AAS_SOLID			= BIT(13),	// solid for AAS
 	CONTENTS_AAS_OBSTACLE		= BIT(14),	// used to compile an obstacle into AAS that can be enabled/disabled
 	CONTENTS_FLASHLIGHT_TRIGGER	= BIT(15),	// used for triggers that are activated by the flashlight
+	CONTENTS_VEHICLECLIP		= BIT(16),
+	CONTENTS_CROSSHAIRSOLID		= BIT(17),
+	CONTENTS_SLIDEMOVER			= BIT(18),
 
 	// contents used by utils
 	CONTENTS_AREAPORTAL			= BIT(20),	// portal separating renderer areas
@@ -337,11 +359,21 @@ typedef enum {
 	SURF_NOSTEPS				= BIT(9),	// no footstep sounds
 	SURF_DISCRETE				= BIT(10),	// not clipped or merged by utilities
 	SURF_NOFRAGMENT				= BIT(11),	// dmap won't cut surface at each bsp boundary
-	SURF_NULLNORMAL				= BIT(12)	// renderbump will draw this surface as 0x80 0x80 0x80, which
+	SURF_NULLNORMAL				= BIT(12),	// renderbump will draw this surface as 0x80 0x80 0x80, which
 											// won't collect light from any angle
+	SURF_NOPLANT				= BIT(13)
 } surfaceFlags_t;
 
 class idSoundEmitter;
+
+enum {
+	ETQW_PORTAL_VIS				= BIT(0),
+	ETQW_PORTAL_OUTSIDE			= BIT(1),
+	ETQW_PORTAL_BLOCKAMBIENT	= BIT(2),
+	ETQW_PORTAL_AUDIO			= BIT(3),
+	ETQW_PORTAL_PLAYZONE		= BIT(4),
+	ETQW_PORTAL_OCCLUSIONQUERY	= BIT(5)
+};
 
 class idMaterial : public idDecl {
 public:
@@ -460,6 +492,8 @@ public:
 
 						// lightshader option to fill with fog from viewer instead of light from center
 	bool				IsFogLight() const { return fogLight; }
+	bool				IsEtqwRefractableFog() const { return etqwRefractableFog; }
+	int					GetEtqwFogEnterPowerRegister() const { return etqwFogEnterPowerRegister; }
 
 						// perform simple blending of the projection, instead of interacting with bumps and textures
 	bool				IsBlendLight() const { return blendLight; }
@@ -507,6 +541,32 @@ public:
 	const surfTypes_t	GetSurfaceType( void ) const { return static_cast<surfTypes_t>( surfaceFlags & SURF_TYPE_MASK ); }
 
 						// get material description
+	const char *		GetSurfaceTypeName( void ) const { return etqwSurfaceType.c_str(); }
+	const class idSurfaceTypeMap *GetSurfaceTypeMap( void ) const { return etqwSurfaceTypeMap; }
+	const char *		GetMegaTextureName( void ) const { return etqwMegaTexture.c_str(); }
+	int					GetEtqwPortalFlags( void ) const { return etqwPortalFlags; }
+	bool				HasCinematic( void ) const {
+		for ( int i = 0; i < numStages; i++ ) {
+			if ( stages[i].texture.cinematic ) {
+				return true;
+			}
+		}
+		return false;
+	}
+	bool				IsEtqwFoliage( void ) const { return etqwFoliage; }
+	bool				IsEtqwWater( void ) const { return etqwWater; }
+	bool				IsEtqwLitSmoke( void ) const { return etqwLitSmoke; }
+	bool				HasEtqwMegaTextureStage( void ) const { return etqwMegaTextureStage; }
+	bool				GetEtqwGrassTimes( const float *registers, float out[4] ) const {
+		if ( etqwGrassTimes[0] < 0 ) {
+			return false;
+		}
+		for ( int i = 0; i < 4; i++ ) {
+			out[i] = registers[ etqwGrassTimes[i] ];
+		}
+		return true;
+	}
+
 	const char *		GetDescription( void ) const { return desc; }
 
 						// get sort order
@@ -600,7 +660,7 @@ private:
 	void				ParseBlend( idLexer &src, shaderStage_t *stage );
 	void				ParseVertexParm( idLexer &src, newShaderStage_t *newStage );
 	void				ParseFragmentMap( idLexer &src, newShaderStage_t *newStage );
-	void				ParseStage( idLexer &src, const textureRepeat_t trpDefault = TR_REPEAT );
+	void				ParseStage( idLexer &src, const textureRepeat_t trpDefault = TR_REPEAT, int lightingMapSelect = -1 );
 	void				ParseDeform( idLexer &src );
 	void				ParseDecalInfo( idLexer &src );
 	bool				CheckSurfaceParm( idToken *token );
@@ -616,6 +676,10 @@ private:
 	int					NameToSrcBlendMode( const idStr &name );
 	int					NameToDstBlendMode( const idStr &name );
 	void				MultiplyTextureMatrix( textureStage_t *ts, int registers[2][3] );	// FIXME: for some reason the const is bad for gcc and Mac
+	bool				ParseTextureTransform( const idToken &token, idLexer &src, textureStage_t *ts );
+	bool				ParseEtqwProgramToken( idLexer &src, const idToken &token, struct etqwStageParse_t &e, newShaderStage_t &newStage, char *imageName );
+	void				FinishEtqwProgramStage( struct etqwStageParse_t &e, shaderStage_t *ss, newShaderStage_t &newStage, char *imageName, int lightingMapSelect, int lightingMapCount );
+	void				FinishEtqwImageStage( const struct etqwStageParse_t &e, shaderStage_t *ss, const newShaderStage_t &newStage );
 	void				SortInteractionStages();
 	void				AddImplicitStages( const textureRepeat_t trpDefault = TR_REPEAT );
 	void				CheckForConstantRegisters();
@@ -623,6 +687,10 @@ private:
 private:
 	idStr				desc;				// description
 	idStr				renderBump;			// renderbump command options, without the "renderbump" at the start
+	idStr				etqwSurfaceType;
+	const class idSurfaceTypeMap *etqwSurfaceTypeMap;
+	idStr				etqwMegaTexture;
+	int					etqwPortalFlags;
 
 	idImage	*			lightFalloffImage;
 
@@ -653,8 +721,15 @@ private:
 	materialCoverage_t	coverage;
 	cullType_t			cullType;			// CT_FRONT_SIDED, CT_BACK_SIDED, or CT_TWO_SIDED
 	bool				shouldCreateBackSides;
+	bool				etqwFoliage;
+	bool				etqwWater;
+	bool				etqwLitSmoke;
+	bool				etqwMegaTextureStage;
+	int					etqwGrassTimes[4];
 
 	bool				fogLight;
+	bool				etqwRefractableFog;
+	int					etqwFogEnterPowerRegister;
 	bool				blendLight;
 	bool				ambientLight;
 	bool				unsmoothedTangents;

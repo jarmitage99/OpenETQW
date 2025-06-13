@@ -1,0 +1,36 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+MOV		result.color, vertex.color;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_nicest;
+
+TEMP	size, center, tc, d, t, f, clean;
+
+RCP		size.x, program.env[1].x;
+RCP		size.y, program.env[1].y;
+MUL		center, size, 0.5;
+SUB		tc, fragment.position, center;
+
+MUL		d.xy, tc, program.local[4].yzzz;
+MUL		t.xy, d, d;
+ADD		t.x, t.x, t.y;
+MAX		t.x, t.x, 0.000001;
+RSQ		t.y, t.x;
+MUL		t.x, t.x, t.y;
+ADD		t.z, size.y, 64;
+RCP		t.z, t.z;
+MUL		t.x, t.x, t.z;
+MUL		t.x, t.x, 6.283185;
+SIN		f.x, t.x;
+POW		f.x, f.x, -program.local[4].x;
+
+MAD		tc.xy, tc, f.x, center;
+MUL		tc.xy, tc, program.env[1];
+MUL		tc.xy, tc, program.env[0];
+TEX		clean, tc, texture[7], 2D;
+MUL		result.color, program.local[2], clean;
+
+END

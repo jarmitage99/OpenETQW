@@ -1,0 +1,22 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+MOV		result.texcoord[2], vertex.position;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+TEMP	pos, a, b, st;
+
+ADD		pos, fragment.texcoord[2], 1.46;
+MUL		pos, pos, 0.058;
+TEX		a, pos, texture[0], 2D;
+MOV		st.x, 0.5;
+MOV		st.y, pos.z;
+TEX		b, st, texture[0], 2D;
+MUL		a.x, a.x, b.x;
+SUB		a.x, 1.1, a.x;
+MUL		result.color, program.local[2], a.x;
+
+END

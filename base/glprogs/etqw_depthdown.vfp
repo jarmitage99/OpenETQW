@@ -1,0 +1,21 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+# view depth to the half resolution smoke buffer
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+# texture[0]  _currentDepth
+# env[22]     1 / _currentDepth size
+
+TEMP	d;
+
+MUL		d.xy, fragment.position, program.env[22];
+ADD		d.xy, d, d;
+TEX		d, d, texture[0], 2D;
+MOV		result.depth, d.x;
+MOV		result.color, 0;
+
+END

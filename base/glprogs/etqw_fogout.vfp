@@ -1,0 +1,20 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+TEMP	F1, F2;
+
+SUB		F2, vertex.position, program.env[5];
+DP3		F1.x, F2, F2;
+RSQ		F1.y, F1.x;
+MUL		F1.x, F1.y, F1.x;
+MUL		F2.x, program.env[75].z, 0.75;
+MAD		result.color.secondary, F1.x, F2.x, program.env[75].w;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+MOV		result.color, program.env[25];
+MOV		result.color.a, fragment.color.secondary.r;
+
+END

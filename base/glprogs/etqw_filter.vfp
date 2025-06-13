@@ -1,0 +1,39 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+# coverage.rprog filter programs, "blend filter":
+#
+#   filterVertexColor(Coverage)   1 + ( tex - 1 ) * color
+#   filterVertexColorAlpha        1 + ( tex - 1 ) * color.a
+#   filterAlpha                   1 + ( tex - 1 ) * tex.a * color.a
+#   filterCoverage                tex * color
+#
+# local[0] weight: x = color, y = color.a, z = tex.a * color.a, w = tex * color
+
+MOV		result.texcoord[0], vertex.texcoord[0];
+MOV		result.texcoord[1], program.local[0];
+MOV		result.color, vertex.color;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+TEMP	tex, w, R0;
+
+TEX		tex, fragment.texcoord[0], texture[0], 2D;
+
+# texture weight
+MUL		w, fragment.color, fragment.texcoord[1].x;
+MAD		w, fragment.color.a, fragment.texcoord[1].y, w;
+MUL		R0.x, tex.a, fragment.color.a;
+MAD		w, R0.x, fragment.texcoord[1].z, w;
+
+SUB		R0, tex, 1;
+MAD		R0, R0, w, 1;
+
+# filterCoverage
+MUL		tex, tex, fragment.color;
+LRP		result.color.rgb, fragment.texcoord[1].w, tex, R0;
+MOV		result.color.a, 1;
+
+END

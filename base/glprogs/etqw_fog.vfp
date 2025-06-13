@@ -1,0 +1,95 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+# full screen fog, see RB_ETQW_AtmosphereFog
+# texcoord 0 is the world view ray of the corner
+
+MOV		result.texcoord[0], vertex.texcoord[0];
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_nicest;
+
+# texture[0]      _currentDepth
+# texture[1]      sky gradient cube map
+# program.local[0] x = 1 if there is a sky gradient
+# program.env[22] 1 / _currentDepth size
+# program.env[25] fog color rgb
+# program.env[26] x = 1 / fogDistHalf, y = sky distance, z = 1 / fogHeightHalf, w = fogHeightOffset
+# program.env[27] view origin
+# program.env[70] linear fog: x = 1 / ( end - start ), y = -start * x, z = enabled, w = 1 / zNear
+#
+# Extinction() from atmosphere.hg:
+#   dens = ( 0.5^( max( eye.z + C, 0 ) / B ) - 0.5^( max( pos.z + C, 0 ) / B ) ) / cos( theta )
+#   T = 0.5^( dens * length( ray ) / A )
+
+TEMP	tmp, pos, eye, ray, z, fog, sky, grad;
+
+# depth to view distance: 1 / z = ( 1 - depth ) / zNear
+MUL		tmp.xy, fragment.position, program.env[22];
+TEX		tmp, tmp, texture[0], 2D;
+# sky gradient below the horizon, fades in over 6 degrees
+SGE		sky.x, tmp.x, 1.0;
+MUL		tmp.w, program.env[70].w, 0.9995;
+MAD		tmp.x, tmp.x, -program.env[70].w, tmp.w;
+MAX		tmp.x, tmp.x, 0.00000001;
+RCP		tmp.y, tmp.x;
+
+# no fog on the sky dome
+SLT		fog.w, tmp.y, program.env[26].y;
+DP3		sky.w, fragment.texcoord[0], fragment.texcoord[0];
+RSQ		sky.w, sky.w;
+MUL		sky.w, sky.w, fragment.texcoord[0].z;
+MUL_SAT	sky.y, sky.w, -10;
+SUB		sky.z, 1, fog.w;
+MUL		sky.y, sky.y, sky.z;
+MAX		sky.x, sky.x, sky.y;
+MUL		sky.x, sky.x, program.local[0].x;
+
+# world position of the pixel
+MOV		eye, program.env[27];
+MAD		pos.xyz, fragment.texcoord[0], tmp.y, eye;
+
+# avoid dividing by zero on horizontal rays
+SUB		tmp.z, eye.z, pos.z;
+ABS		tmp.z, tmp.z;
+SLT		tmp.z, tmp.z, 100;
+ADD		tmp.w, pos.z, 100;
+LRP		eye.z, tmp.z, tmp.w, eye.z;
+
+# ray length and deviation from the vertical ray
+SUB		ray.xyz, pos, eye;
+DP3		ray.w, ray, ray;
+RSQ		tmp.x, ray.w;
+RCP		tmp.y, tmp.x;				# length( ray )
+MUL		tmp.w, ray.z, tmp.x;		# cos( theta )
+
+# integrate along a vertical ray
+ADD		z.x, pos.z, program.env[26].w;
+ADD		z.y, eye.z, program.env[26].w;
+MAX		z.xy, z, 0;
+MUL		z.xy, z, program.env[26].z;
+EX2		z.x, -z.x;
+EX2		z.y, -z.y;
+SUB		z.z, z.y, z.x;
+
+# correct for horizontal rays and multiply with distance
+RCP		tmp.w, tmp.w;
+MUL		z.z, z.z, tmp.w;
+MUL		z.z, z.z, tmp.y;
+MUL		z.z, z.z, program.env[26].x;
+MAX		z.z, z.z, 0;
+EX2		z.z, -z.z;
+
+SUB_SAT	fog.x, 1.0, z.z;
+
+# linear fog
+MAD_SAT	fog.y, tmp.y, program.env[70].x, program.env[70].y;
+LRP		fog.x, program.env[70].z, fog.y, fog.x;
+MUL		fog.x, fog.x, fog.w;
+
+TEX		grad, fragment.texcoord[0], texture[1], CUBE;
+LRP		result.color.xyz, sky.x, grad, program.env[25];
+MAX		result.color.w, fog.x, sky.x;
+
+END
