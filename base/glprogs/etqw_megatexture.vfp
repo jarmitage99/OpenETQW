@@ -1,0 +1,140 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+# megatexture terrain, see idMegaClipETQW
+
+# env[37]  x = detail repeats over the megatexture, y = 1 / detail fade distance
+# env[5]   view origin
+
+TEMP	R0;
+
+MOV		result.texcoord[0], vertex.texcoord[0];
+MOV		result.color, vertex.color;
+
+# detail coordinates
+SUB		R0.xy, vertex.texcoord[0], 0.5;
+MUL		result.texcoord[1].xy, R0, program.env[37].x;
+
+# detail fade
+SUB		R0.xyz, vertex.position, program.env[5];
+DP3		R0.w, R0, R0;
+RSQ		R0.w, R0.w;
+RCP		R0.w, R0.w;
+MAD		R0.w, R0.w, -program.env[37].y, 1.0;
+MAX		R0.w, R0.w, 0.0;
+MIN		result.texcoord[1].z, R0.w, 1.0;
+
+# world position and normal for the sun shadows
+MOV		result.texcoord[2], vertex.position;
+MOV		result.texcoord[3], vertex.normal;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_fragment_program_shadow;
+
+# texture[0]    whole megatexture, coarse
+# texture[1..3] toroidal windows around the viewer, coarse to fine
+# env[31 + 2i]  valid st region { min s, min t, max s, max t }
+# env[32 + 2i]  x = st scale, y = tiles per axis
+#
+# texture[4]    detail texture, texture[5] detail mask
+# env[37]       x = detail strength
+#
+# each window fades in over half a tile
+
+# texture[6]    the sun projection (cloud shadows), env[68..69] world -> st
+# texture[7]    sun shadow atlas, env[38..57] see etqw_sunshadow.inc
+
+TEMP	st, color, win, d, f;
+
+# r_megaTextureClipDebug
+PARAM	tint0 = { 1, 0, 0, 1 };
+PARAM	tint1 = { 0, 1, 0, 1 };
+PARAM	tint2 = { 0, 0, 1, 1 };
+
+MOV		st, fragment.texcoord[0];
+TEX		color, st, texture[0], 2D;
+
+# window 0
+MUL		win.xy, st, program.env[32].x;
+TEX		win, win, texture[1], 2D;
+MUL		d.w, program.env[32].z, 0.5;
+LRP		win, d.w, tint0, win;
+SUB		d.xy, st, program.env[31];
+SUB		d.zw, program.env[31], st.xyxy;
+MIN		d.x, d.x, d.y;
+MIN		d.z, d.z, d.w;
+MIN		d.x, d.x, d.z;
+MAD_SAT	f.x, d.x, program.env[32].y, -0.5;
+MUL_SAT	f.x, f.x, 2.0;
+LRP		color, f.x, win, color;
+
+# window 1
+MUL		win.xy, st, program.env[34].x;
+TEX		win, win, texture[2], 2D;
+MUL		d.w, program.env[34].z, 0.5;
+LRP		win, d.w, tint1, win;
+SUB		d.xy, st, program.env[33];
+SUB		d.zw, program.env[33], st.xyxy;
+MIN		d.x, d.x, d.y;
+MIN		d.z, d.z, d.w;
+MIN		d.x, d.x, d.z;
+MAD_SAT	f.x, d.x, program.env[34].y, -0.5;
+MUL_SAT	f.x, f.x, 2.0;
+LRP		color, f.x, win, color;
+
+# window 2
+MUL		win.xy, st, program.env[36].x;
+TEX		win, win, texture[3], 2D;
+MUL		d.w, program.env[36].z, 0.5;
+LRP		win, d.w, tint2, win;
+SUB		d.xy, st, program.env[35];
+SUB		d.zw, program.env[35], st.xyxy;
+MIN		d.x, d.x, d.y;
+MIN		d.z, d.z, d.w;
+MIN		d.x, d.x, d.z;
+MAD_SAT	f.x, d.x, program.env[36].y, -0.5;
+MUL_SAT	f.x, f.x, 2.0;
+LRP		color, f.x, win, color;
+
+# four detail layers: combined *= 1 + dot( mask, detail * 2 - 1 )
+TEX		win, fragment.texcoord[1], texture[4], 2D;
+MAD		win, win, 2.0, -1.0;
+TEX		d, st, texture[5], 2D;
+DP4		f.x, d, win;
+MUL		f.x, f.x, fragment.texcoord[1].z;
+MUL		f.x, f.x, program.env[37].x;
+MAD		color.xyz, color, f.x, color;
+
+# the sun shadow
+TEMP	ssPos, ssNrm, lit;
+MOV		ssPos, fragment.texcoord[2];
+MOV		ssPos.w, 1.0;
+DP3		ssNrm.w, fragment.texcoord[3], fragment.texcoord[3];
+RSQ		ssNrm.w, ssNrm.w;
+MUL		ssNrm.xyz, fragment.texcoord[3], ssNrm.w;
+#include "etqw_sunshadow.inc"
+
+# light is baked in, so add the sun with lerp( 1, sun * lerp( 1, cloud, env[72].x ), 0.35 )
+# env[67] shadow color, env[68..69] cloud projection
+TEMP	cloud;
+DP4		cloud.x, program.env[68], ssPos;
+DP4		cloud.y, program.env[69], ssPos;
+TEX		cloud, cloud, texture[6], 2D;
+LRP		cloud.xyz, program.env[72].x, cloud, 1.0;
+MUL		cloud.xyz, cloud, program.env[39];
+LRP		lit.xyz, 0.35, cloud, 1.0;
+LRP		d.xyz, ssLit.x, 1.0, program.env[67];
+MUL		lit.xyz, lit, d;
+
+# no sun inside areas, remove the baked part: 1 - 0.75 * N.L
+DP3_SAT	d.w, ssNrm, program.env[38];
+MAD		d.xyz, d.w, -0.75, 1.0;
+LRP		lit.xyz, program.env[71].x, d, lit;
+
+MUL		lit.xyz, lit, ssDbg;
+MUL		result.color.xyz, color, lit;
+# terrain has no glare
+MOV		result.color.w, 0.0;
+
+END
