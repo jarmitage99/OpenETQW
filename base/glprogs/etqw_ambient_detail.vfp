@@ -1,0 +1,29 @@
+# etqw_ambient.vfp with detail maps
+# texture 8..11  bump, specular, weight, diffuse detail
+# env[80]     detail scale xy, offset zw
+# env[81]     depth to distance, detail fades from 22500 to 25000 units
+#include "etqw_ambient_a.inc"
+TEMP	dtc, dtlWeight, dtl;
+MAD		dtc.xy, fragment.texcoord[1], program.env[80], program.env[80].zwzw;
+TEX		dtlWeight, fragment.texcoord[4], texture[10], 2D;
+TEMP	dtlFade;
+MAD		dtlFade.x, fragment.position.z, 2.0, program.env[81].x;
+RCP		dtlFade.x, dtlFade.x;
+MUL		dtlFade.x, dtlFade.x, program.env[81].y;
+MAD_SAT	dtlFade.x, dtlFade.x, -0.0004, 10.0;
+MUL		dtlWeight, dtlWeight, dtlFade.x;
+TEX		dtl, dtc, texture[8], 2D;
+MOV		dtl.x, dtl.a;
+MAD		dtl.xy, dtl, scaleTwo, subOne;
+MAD		localNormal.xy, dtlWeight.x, dtl, localNormal;
+MOV		localNormal.z, 0;
+DP3		dtl.x, localNormal, localNormal;
+ADD		dtl.x, 1, -dtl.x;
+ABS		dtl.x, dtl.x;
+RSQ		dtl.x, dtl.x;
+RCP		localNormal.z, dtl.x;
+#include "etqw_ambient_b.inc"
+TEX		dtl, dtc, texture[11], 2D;
+ADD		dtl, dtl, -0.5;
+MAD		color, dtlWeight.x, dtl, color;
+#include "etqw_ambient_c.inc"
