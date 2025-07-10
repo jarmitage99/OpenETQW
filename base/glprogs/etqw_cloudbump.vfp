@@ -1,0 +1,63 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+TEMP	R0;
+
+DP4		result.texcoord[0].x, vertex.texcoord[0], program.local[0];
+DP4		result.texcoord[0].y, vertex.texcoord[0], program.local[1];
+
+DP3		result.texcoord[2].x, vertex.attrib[9], program.env[6];
+DP3		result.texcoord[2].y, vertex.attrib[10], program.env[6];
+DP3		result.texcoord[2].z, vertex.normal, program.env[6];
+
+DP3		result.texcoord[3].x, vertex.attrib[9], program.env[7];
+DP3		result.texcoord[3].y, vertex.attrib[10], program.env[7];
+DP3		result.texcoord[3].z, vertex.normal, program.env[7];
+
+DP3		result.texcoord[4].x, vertex.attrib[9], program.env[8];
+DP3		result.texcoord[4].y, vertex.attrib[10], program.env[8];
+DP3		result.texcoord[4].z, vertex.normal, program.env[8];
+
+MUL		R0.xy, vertex.position, vertex.position;
+ADD		R0.x, R0.x, R0.y;
+RSQ		R0.y, R0.x;
+MUL		R0.x, R0.x, R0.y;
+MAD		result.color, R0.x, -0.0000033333, 1;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+TEMP	diffuse, normal, wNormal, amb, gray, sun, R0;
+
+TEX		diffuse, fragment.texcoord[0], texture[4], 2D;
+TEX		normal, fragment.texcoord[0], texture[3], 2D;
+MOV		normal.x, normal.a;
+MAD		normal.xyz, normal, 2, -1;
+MUL		R0.x, normal.x, normal.x;
+MAD		R0.x, normal.y, normal.y, R0.x;
+SUB		R0.x, 1, R0.x;
+MAX		R0.x, R0.x, 0.000001;
+RSQ		R0.y, R0.x;
+MUL		normal.z, R0.x, R0.y;
+
+DP3		wNormal.x, fragment.texcoord[2], normal;
+DP3		wNormal.y, fragment.texcoord[3], normal;
+DP3		wNormal.z, fragment.texcoord[4], normal;
+
+TEX		amb, wNormal, texture[2], CUBE;
+MUL		amb, amb, program.local[4].x;
+MUL		amb, amb, program.env[40].x;
+DP3		gray, amb, { 0.333, 0.3333, 0.3333, 0 };
+SUB		R0, gray, amb;
+MAD		amb, program.local[4].y, R0, amb;
+
+MOV		wNormal.z, 0;
+DP3		sun.x, wNormal, program.env[38];
+MAX		sun.x, sun.x, 0;
+MUL		sun, program.env[39], sun.x;
+MAD		result.color.rgb, sun, program.local[4].z, amb;
+MUL		R0.x, diffuse.r, program.local[4].w;
+MUL		result.color.a, R0.x, fragment.color.r;
+
+END

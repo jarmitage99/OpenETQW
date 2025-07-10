@@ -1,0 +1,29 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+# sky box, lerp( top, side, vertex color ) in one pass
+
+MOV		result.texcoord[0], vertex.texcoord[0];
+ADD		result.texcoord[1], vertex.texcoord[0], { 0.75, 1.0, 0, 0 };
+MOV		result.color, vertex.color;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+# texture[0]  top, texture[1]  side
+
+TEMP	top, side, st;
+
+TEX		top, fragment.texcoord[0], texture[0], 2D;
+# no FRC on s, it breaks the mip selection at the wrap
+# clamp t to avoid a line at the top
+MOV		st.x, fragment.texcoord[1].x;
+MAX		st.y, fragment.texcoord[1].y, 0.002;
+MIN		st.y, st.y, 0.998;
+TEX		side, st, texture[1], 2D;
+LRP		result.color.rgb, fragment.color.x, side, top;
+# glare mask
+LRP		result.color.a, fragment.color.x, side.a, top.a;
+
+END

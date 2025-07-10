@@ -1,0 +1,14 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+DP3		result.texcoord[0].x, program.local[0], vertex.position;
+DP3		result.texcoord[0].y, program.local[1], vertex.position;
+MOV		result.texcoord[0].z, vertex.position.z;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+TEX		result.color, fragment.texcoord[0], texture[2], CUBE;
+
+END

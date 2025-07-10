@@ -1,0 +1,31 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+TEMP	dir, tex;
+
+DP3		dir.w, vertex.position, vertex.position;
+RSQ		dir.w, dir.w;
+MUL		dir, vertex.position, dir.w;
+SUB		tex.x, 1, vertex.color.x;
+SUB		tex.y, 1, dir.z;
+MOV		tex.zw, { 0, 0, 0, 1 };
+DP4		result.texcoord[0].x, tex, program.local[0];
+DP4		result.texcoord[0].y, tex, program.local[1];
+MOV		result.texcoord[1], vertex.position;
+MOV		result.color, program.local[2];
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+TEMP	dir, tex, R0;
+
+DP3		dir.w, fragment.texcoord[1], fragment.texcoord[1];
+RSQ		dir.w, dir.w;
+MUL		dir.z, fragment.texcoord[1].z, dir.w;
+MOV		tex.x, fragment.texcoord[0].x;
+SUB		tex.y, 1, dir.z;
+TEX		R0, tex, texture[0], 2D;
+MUL		result.color, R0, fragment.color;
+
+END
