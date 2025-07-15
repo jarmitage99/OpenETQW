@@ -1,0 +1,19 @@
+!!ARBvp1.0
+
+# stencil shadow volumes
+# vertex.position.w = 1 on the surface, 0 projected to infinity
+# env[4]	light origin in model space
+
+PARAM	one = { 1, 1, 1, 1 };
+TEMP	away, pos;
+
+SUB		away.w, one, vertex.position;
+MAD		pos.xyz, -away.w, program.env[4], vertex.position;
+MOV		pos.w, vertex.position.w;
+
+DP4		result.position.x, state.matrix.mvp.row[0], pos;
+DP4		result.position.y, state.matrix.mvp.row[1], pos;
+DP4		result.position.z, state.matrix.mvp.row[2], pos;
+DP4		result.position.w, state.matrix.mvp.row[3], pos;
+
+END

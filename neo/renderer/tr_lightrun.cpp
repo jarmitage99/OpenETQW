@@ -34,6 +34,8 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "renderer/tr_local.h"
 
+static idCVar r_showConnectedAreas( "r_showConnectedAreas", "0", CVAR_RENDERER | CVAR_BOOL, "print the area group of pushIntoConnectedOutsideAreas entities" );
+
 /*
 
 
@@ -169,6 +171,24 @@ Bumps tr.viewCount.
 ===============
 */
 void R_CreateEntityRefs( idRenderEntityLocal *def ) {
+	def->connectedArea = -1;
+	def->ambientArea = -2;
+	if ( def->parms.pushIntoConnectedOutsideAreas ) {
+		idVec3 p = def->parms.origin;
+		int area = -1;
+		for ( int i = 0; i < 64 && area < 0; i++, p.z += 512.0f ) {
+			area = def->world->PointInArea( p );
+		}
+		def->connectedArea = area >= 0 ? def->world->EtqwAreaGroup( area ) : -1;
+		if ( r_showConnectedAreas.GetBool() ) {
+			int groups = 0;
+			for ( int i = 0; i < def->world->NumAreas(); i++ ) {
+				groups += def->world->EtqwAreaGroup( i ) == i;
+			}
+			common->Printf( "pushIntoConnectedOutsideAreas %s: area %d group %d (map has %d groups)\n", def->parms.hModel ? def->parms.hModel->Name() : "?", area, def->connectedArea, groups );
+		}
+	}
+
 	int			i;
 	idVec3		transformed[8];
 	idVec3		v;
@@ -179,7 +199,7 @@ void R_CreateEntityRefs( idRenderEntityLocal *def ) {
 
 	// if the entity hasn't been fully specified due to expensive animation calcs
 	// for md5 and particles, use the provided conservative bounds.
-	if ( def->parms.callback ) {
+	if ( def->parms.callback || def->parms.etqwSky ) {
 		def->referenceBounds = def->parms.bounds;
 	} else {
 		def->referenceBounds = def->parms.hModel->Bounds( &def->parms );

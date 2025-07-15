@@ -57,30 +57,101 @@ static void GL_SelectTextureNoClient( int unit ) {
 	qglActiveTextureARB( GL_TEXTURE0_ARB + unit );
 }
 
+idCVar r_etqwDetailMaps( "r_etqwDetailMaps", "1", CVAR_RENDERER | CVAR_BOOL, "the detail maps of the ETQW interaction/*_detail* materials" );
+
+static bool etqwSunPass;
+
+static int			arb2Programs[2][2];
+static bool			arb2Detail;
+static bool			arb2DetailUsed;
+
+static void RB_ARB2_BindPrograms( bool detail ) {
+	qglBindProgramARB( GL_VERTEX_PROGRAM_ARB, arb2Programs[ detail ][ 0 ] );
+	qglBindProgramARB( GL_FRAGMENT_PROGRAM_ARB, arb2Programs[ detail ][ 1 ] );
+	arb2Detail = detail;
+}
+
+static void RB_ARB2_SetPrograms( int vertex, int fragment, int detailVertex, int detailFragment ) {
+	arb2Programs[0][0] = vertex;
+	arb2Programs[0][1] = fragment;
+	arb2Programs[1][0] = detailVertex;
+	arb2Programs[1][1] = detailFragment;
+	RB_ARB2_BindPrograms( false );
+	arb2DetailUsed = false;
+}
+
+static const int	ARB2_ENV_CACHE = PP_ETQW_DETAIL_MULT + 1;
+static float		arb2EnvCache[2][ARB2_ENV_CACHE][4];
+static bool			arb2EnvValid[2][ARB2_ENV_CACHE];
+
+static void RB_ARB2_EnvParm( GLenum target, int index, const float *value ) {
+	const int program = target == GL_VERTEX_PROGRAM_ARB ? 0 : 1;
+	float *cached = arb2EnvCache[program][index];
+	if ( arb2EnvValid[program][index] && cached[0] == value[0] && cached[1] == value[1] && cached[2] == value[2] && cached[3] == value[3] ) {
+		return;
+	}
+	cached[0] = value[0];
+	cached[1] = value[1];
+	cached[2] = value[2];
+	cached[3] = value[3];
+	arb2EnvValid[program][index] = true;
+	qglProgramEnvParameter4fvARB( target, index, value );
+}
+
 /*
 ==================
 RB_ARB2_DrawInteraction
 ==================
 */
 void	RB_ARB2_DrawInteraction( const drawInteraction_t *din ) {
-	// load all the vertex program parameters
-	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_LIGHT_ORIGIN, din->localLightOrigin.ToFloatPtr() );
-	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_VIEW_ORIGIN, din->localViewOrigin.ToFloatPtr() );
-	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_LIGHT_PROJECT_S, din->lightProjection[0].ToFloatPtr() );
-	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_LIGHT_PROJECT_T, din->lightProjection[1].ToFloatPtr() );
-	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_LIGHT_PROJECT_Q, din->lightProjection[2].ToFloatPtr() );
-	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_LIGHT_FALLOFF_S, din->lightProjection[3].ToFloatPtr() );
-	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_BUMP_MATRIX_S, din->bumpMatrix[0].ToFloatPtr() );
-	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_BUMP_MATRIX_T, din->bumpMatrix[1].ToFloatPtr() );
-	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_DIFFUSE_MATRIX_S, din->diffuseMatrix[0].ToFloatPtr() );
-	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_DIFFUSE_MATRIX_T, din->diffuseMatrix[1].ToFloatPtr() );
-	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_SPECULAR_MATRIX_S, din->specularMatrix[0].ToFloatPtr() );
-	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_SPECULAR_MATRIX_T, din->specularMatrix[1].ToFloatPtr() );
+	const bool detail = din->detailStage != NULL;
+	if ( detail != arb2Detail ) {
+		RB_ARB2_BindPrograms( detail );
+	}
+	if ( detail ) {
+		RB_ARB2_EnvParm( GL_FRAGMENT_PROGRAM_ARB, PP_ETQW_DETAIL_MULT, din->detailMult.ToFloatPtr() );
+		GL_SelectTextureNoClient( 8 );
+		din->detailStage->etqwBumpDetail->Bind();
+		GL_SelectTextureNoClient( 9 );
+		din->detailStage->etqwSpecDetail->Bind();
+		GL_SelectTextureNoClient( 10 );
+		din->detailStage->etqwDetailWeight->Bind();
+		GL_SelectTextureNoClient( 11 );
+		din->detailStage->etqwDiffuseDetail->Bind();
+		arb2DetailUsed = true;
+	}
 
-	// testing fragment based normal mapping
-	if ( r_testARBProgram.GetBool() ) {
-		qglProgramEnvParameter4fvARB( GL_FRAGMENT_PROGRAM_ARB, 2, din->localLightOrigin.ToFloatPtr() );
-		qglProgramEnvParameter4fvARB( GL_FRAGMENT_PROGRAM_ARB, 3, din->localViewOrigin.ToFloatPtr() );
+	// load all the vertex program parameters
+	RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_LIGHT_ORIGIN, din->localLightOrigin.ToFloatPtr() );
+	RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_VIEW_ORIGIN, din->localViewOrigin.ToFloatPtr() );
+	RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_LIGHT_PROJECT_S, din->lightProjection[0].ToFloatPtr() );
+	RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_LIGHT_PROJECT_T, din->lightProjection[1].ToFloatPtr() );
+	RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_LIGHT_PROJECT_Q, din->lightProjection[2].ToFloatPtr() );
+	RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_LIGHT_FALLOFF_S, din->lightProjection[3].ToFloatPtr() );
+	RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_BUMP_MATRIX_S, din->bumpMatrix[0].ToFloatPtr() );
+	RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_BUMP_MATRIX_T, din->bumpMatrix[1].ToFloatPtr() );
+	RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_DIFFUSE_MATRIX_S, din->diffuseMatrix[0].ToFloatPtr() );
+	RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_DIFFUSE_MATRIX_T, din->diffuseMatrix[1].ToFloatPtr() );
+	RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_SPECULAR_MATRIX_S, din->specularMatrix[0].ToFloatPtr() );
+	RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_SPECULAR_MATRIX_T, din->specularMatrix[1].ToFloatPtr() );
+
+	if ( din->ambientLight || etqwSunPass ) {
+		const float *modelMatrix = din->surf->space->modelMatrix;
+		for ( int i = 0; i < 3; i++ ) {
+			const float row[4] = { modelMatrix[i], modelMatrix[4 + i], modelMatrix[8 + i], modelMatrix[12 + i] };
+			RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_ETQW_MODEL_ROW0 + i, row );
+		}
+
+		GL_SelectTextureNoClient( 0 );
+		RB_ETQW_BindAmbientCube( din->surf->space->ambientCube );
+		if ( etqwSunPass ) {
+			RB_ETQW_SunShadowsForSpace( din->surf->space );
+			const idMaterial *material = din->surf->material;
+			const bool caster = r_sunShadowBackFaces.GetBool() && din->surf->space->etqwSunCaster && material->SurfaceCastsShadow() &&
+				material->Coverage() == MC_OPAQUE && material->GetCullType() != CT_TWO_SIDED;
+			const float parms[4] = { material->IsEtqwFoliage() ? 1.0f : 0.0f, caster ? 1.0f : 0.0f, 0, 0 };
+			RB_ARB2_EnvParm( GL_FRAGMENT_PROGRAM_ARB, PP_ETQW_SUN_FOLIAGE, parms );
+		}
 	}
 
 	static const float zero[4] = { 0, 0, 0, 0 };
@@ -89,22 +160,31 @@ void	RB_ARB2_DrawInteraction( const drawInteraction_t *din ) {
 
 	switch ( din->vertexColor ) {
 	case SVC_IGNORE:
-		qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_COLOR_MODULATE, zero );
-		qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_COLOR_ADD, one );
+		RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_COLOR_MODULATE, zero );
+		RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_COLOR_ADD, one );
 		break;
 	case SVC_MODULATE:
-		qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_COLOR_MODULATE, one );
-		qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_COLOR_ADD, zero );
+		RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_COLOR_MODULATE, one );
+		RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_COLOR_ADD, zero );
 		break;
 	case SVC_INVERSE_MODULATE:
-		qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_COLOR_MODULATE, negOne );
-		qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_COLOR_ADD, one );
+		RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_COLOR_MODULATE, negOne );
+		RB_ARB2_EnvParm( GL_VERTEX_PROGRAM_ARB, PP_COLOR_ADD, one );
 		break;
 	}
 
 	// set the constant colors
-	qglProgramEnvParameter4fvARB( GL_FRAGMENT_PROGRAM_ARB, 0, din->diffuseColor.ToFloatPtr() );
-	qglProgramEnvParameter4fvARB( GL_FRAGMENT_PROGRAM_ARB, 1, din->specularColor.ToFloatPtr() );
+	if ( etqwSunPass ) {
+		RB_ARB2_EnvParm( GL_FRAGMENT_PROGRAM_ARB, 0, din->diffuseColor.ToFloatPtr() );
+		RB_ARB2_EnvParm( GL_FRAGMENT_PROGRAM_ARB, 1, din->specularColor.ToFloatPtr() );
+	} else if ( din->ambientLight ) {
+		const idVec4 color = din->diffuseColor * ( 1.0f / Max( r_lightScale.GetFloat(), 0.001f ) );
+		RB_ARB2_EnvParm( GL_FRAGMENT_PROGRAM_ARB, 0, color.ToFloatPtr() );
+		RB_ARB2_EnvParm( GL_FRAGMENT_PROGRAM_ARB, 1, din->specularColor.ToFloatPtr() );
+	} else {
+		RB_ARB2_EnvParm( GL_FRAGMENT_PROGRAM_ARB, 0, din->diffuseColor.ToFloatPtr() );
+		RB_ARB2_EnvParm( GL_FRAGMENT_PROGRAM_ARB, 1, din->specularColor.ToFloatPtr() );
+	}
 
 	// DG: brightness and gamma in shader as program.env[4]
 	if ( r_gammaInShader.GetBool() ) {
@@ -112,7 +192,7 @@ void	RB_ARB2_DrawInteraction( const drawInteraction_t *din ) {
 		float parm[4];
 		parm[0] = parm[1] = parm[2] = r_brightness.GetFloat();
 		parm[3] = 1.0/r_gamma.GetFloat(); // 1.0/gamma so the shader doesn't have to do this calculation
-		qglProgramEnvParameter4fvARB( GL_FRAGMENT_PROGRAM_ARB, PP_GAMMA_BRIGHTNESS, parm );
+		RB_ARB2_EnvParm( GL_FRAGMENT_PROGRAM_ARB, PP_GAMMA_BRIGHTNESS, parm );
 	}
 
 	// set the textures
@@ -127,7 +207,11 @@ void	RB_ARB2_DrawInteraction( const drawInteraction_t *din ) {
 
 	// texture 3 will be the light projection texture
 	GL_SelectTextureNoClient( 3 );
-	din->lightImage->Bind();
+	if ( etqwSunPass ) {
+		RB_ETQW_BindSunProjection();
+	} else {
+		din->lightImage->Bind();
+	}
 
 	// texture 4 is the per-surface diffuse map
 	GL_SelectTextureNoClient( 4 );
@@ -154,15 +238,16 @@ void RB_ARB2_CreateDrawInteractions( const drawSurf_t *surf ) {
 	}
 
 	// perform setup here that will be constant for all interactions
+	etqwSunPass = backEnd.vLight->lightShader == R_ETQW_SunLightShader() && backEnd.viewDef->etqwSunShadow != NULL;
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | backEnd.depthFunc );
 
 	// bind the vertex program
-	if ( r_testARBProgram.GetBool() ) {
-		qglBindProgramARB( GL_VERTEX_PROGRAM_ARB, VPROG_TEST );
-		qglBindProgramARB( GL_FRAGMENT_PROGRAM_ARB, FPROG_TEST );
+	if ( etqwSunPass ) {
+		RB_ARB2_SetPrograms( VPROG_ETQW_SUN, FPROG_ETQW_SUN, VPROG_ETQW_SUN_DETAIL, FPROG_ETQW_SUN_DETAIL );
+	} else if ( backEnd.vLight->lightShader->IsAmbientLight() && backEnd.atmo.ambientCubeDirectional ) {
+		RB_ARB2_SetPrograms( VPROG_ETQW_AMBIENT, FPROG_ETQW_AMBIENT, VPROG_ETQW_AMBIENT_DETAIL, FPROG_ETQW_AMBIENT_DETAIL );
 	} else {
-		qglBindProgramARB( GL_VERTEX_PROGRAM_ARB, VPROG_INTERACTION );
-		qglBindProgramARB( GL_FRAGMENT_PROGRAM_ARB, FPROG_INTERACTION );
+		RB_ARB2_SetPrograms( VPROG_INTERACTION, FPROG_INTERACTION, VPROG_INTERACTION_DETAIL, FPROG_INTERACTION_DETAIL );
 	}
 
 	qglEnable(GL_VERTEX_PROGRAM_ARB);
@@ -177,7 +262,12 @@ void RB_ARB2_CreateDrawInteractions( const drawSurf_t *surf ) {
 
 	// texture 0 is the normalization cube map for the vector towards the light
 	GL_SelectTextureNoClient( 0 );
-	if ( backEnd.vLight->lightShader->IsAmbientLight() ) {
+	if ( etqwSunPass ) {
+		globalImages->ambientNormalMap->Bind();
+		RB_ETQW_BindSunShadowAtlas();
+		RB_ETQW_SetSunProjection();
+		GL_SelectTextureNoClient( 0 );
+	} else if ( backEnd.vLight->lightShader->IsAmbientLight() ) {
 		globalImages->ambientNormalMap->Bind();
 	} else {
 		globalImages->normalCubeMapImage->Bind();
@@ -185,13 +275,10 @@ void RB_ARB2_CreateDrawInteractions( const drawSurf_t *surf ) {
 
 	// texture 6 is the specular lookup table
 	GL_SelectTextureNoClient( 6 );
-	if ( r_testARBProgram.GetBool() ) {
-		globalImages->specular2DTableImage->Bind();	// variable specularity in alpha channel
-	} else {
-		globalImages->specularTableImage->Bind();
-	}
+	globalImages->specularTableImage->Bind();
 
 
+	memset( arb2EnvValid, 0, sizeof( arb2EnvValid ) );
 	for ( ; surf ; surf=surf->nextOnLight ) {
 		// perform setup here that will not change over multiple interaction passes
 
@@ -216,6 +303,19 @@ void RB_ARB2_CreateDrawInteractions( const drawSurf_t *surf ) {
 	qglDisableClientState( GL_COLOR_ARRAY );
 
 	// disable features
+	if ( arb2DetailUsed ) {
+		for ( int unit = 11; unit >= 8; unit-- ) {
+			GL_SelectTextureNoClient( unit );
+			globalImages->BindNull();
+		}
+		arb2DetailUsed = false;
+	}
+	if ( etqwSunPass ) {
+		GL_SelectTextureNoClient( 7 );
+		globalImages->BindNull();
+		etqwSunPass = false;
+	}
+
 	GL_SelectTextureNoClient( 6 );
 	globalImages->BindNull();
 
@@ -274,13 +374,7 @@ void RB_ARB2_DrawInteractions( void ) {
 
 		// clear the stencil buffer if needed
 		if ( vLight->globalShadows || vLight->localShadows ) {
-			backEnd.currentScissor = vLight->scissorRect;
-			if ( r_useScissor.GetBool() ) {
-				qglScissor( backEnd.viewDef->viewport.x1 + backEnd.currentScissor.x1,
-					backEnd.viewDef->viewport.y1 + backEnd.currentScissor.y1,
-					backEnd.currentScissor.x2 + 1 - backEnd.currentScissor.x1,
-					backEnd.currentScissor.y2 + 1 - backEnd.currentScissor.y1 );
-			}
+			RB_SetScissor( vLight->scissorRect, true );
 			qglClear( GL_STENCIL_BUFFER_BIT );
 		} else {
 			// no shadows, so no need to read or write the stencil buffer
@@ -339,14 +433,10 @@ static	const int	MAX_GLPROGS = 200;
 
 // a single file can have both a vertex program and a fragment program
 static progDef_t	progs[MAX_GLPROGS] = {
-	{ GL_VERTEX_PROGRAM_ARB, VPROG_TEST, "test.vfp" },
-	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_TEST, "test.vfp" },
 	{ GL_VERTEX_PROGRAM_ARB, VPROG_INTERACTION, "interaction.vfp" },
 	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_INTERACTION, "interaction.vfp" },
 	{ GL_VERTEX_PROGRAM_ARB, VPROG_BUMPY_ENVIRONMENT, "bumpyEnvironment.vfp" },
 	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_BUMPY_ENVIRONMENT, "bumpyEnvironment.vfp" },
-	{ GL_VERTEX_PROGRAM_ARB, VPROG_AMBIENT, "ambientLight.vfp" },
-	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_AMBIENT, "ambientLight.vfp" },
 	{ GL_VERTEX_PROGRAM_ARB, VPROG_STENCIL_SHADOW, "shadow.vp" },
 	{ GL_VERTEX_PROGRAM_ARB, VPROG_ENVIRONMENT, "environment.vfp" },
 	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_ENVIRONMENT, "environment.vfp" },
@@ -356,6 +446,29 @@ static progDef_t	progs[MAX_GLPROGS] = {
 	// SteveL #3878: Particle softening applied by the engine
 	{ GL_VERTEX_PROGRAM_ARB, VPROG_SOFT_PARTICLE, "soft_particle.vfp" },
 	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_SOFT_PARTICLE, "soft_particle.vfp" },
+	{ GL_VERTEX_PROGRAM_ARB, VPROG_ETQW_FOG, "etqw_fog.vfp" },
+	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_ETQW_FOG, "etqw_fog.vfp" },
+	{ GL_VERTEX_PROGRAM_ARB, VPROG_ETQW_AMBIENT, "etqw_ambient.vfp" },
+	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_ETQW_AMBIENT, "etqw_ambient.vfp" },
+	{ GL_VERTEX_PROGRAM_ARB, VPROG_ETQW_SUN, "etqw_sun.vfp" },
+	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_ETQW_SUN, "etqw_sun.vfp" },
+	{ GL_VERTEX_PROGRAM_ARB, VPROG_ETQW_STUFF, "etqw_stuff.vfp" },
+	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_ETQW_STUFF, "etqw_stuff.vfp" },
+	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_ETQW_GLARE_DOWN, "etqw_glare_down.vfp" },
+	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_ETQW_GLARE_BLUR, "etqw_glare_blur.vfp" },
+	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_ETQW_GLARE_COMP, "etqw_glare_comp.vfp" },
+	{ GL_VERTEX_PROGRAM_ARB, VPROG_ETQW_LITSMOKE_LOWRES, "etqw_litsmoke_lowres.vfp" },
+	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_ETQW_LITSMOKE_LOWRES, "etqw_litsmoke_lowres.vfp" },
+	{ GL_VERTEX_PROGRAM_ARB, VPROG_ETQW_DEPTHDOWN, "etqw_depthdown.vfp" },
+	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_ETQW_DEPTHDOWN, "etqw_depthdown.vfp" },
+	{ GL_VERTEX_PROGRAM_ARB, VPROG_ETQW_SMOKE_COMP, "etqw_smoke_comp.vfp" },
+	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_ETQW_SMOKE_COMP, "etqw_smoke_comp.vfp" },
+	{ GL_VERTEX_PROGRAM_ARB, VPROG_ETQW_SUN_DETAIL, "etqw_sun_detail.vfp" },
+	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_ETQW_SUN_DETAIL, "etqw_sun_detail.vfp" },
+	{ GL_VERTEX_PROGRAM_ARB, VPROG_ETQW_AMBIENT_DETAIL, "etqw_ambient_detail.vfp" },
+	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_ETQW_AMBIENT_DETAIL, "etqw_ambient_detail.vfp" },
+	{ GL_VERTEX_PROGRAM_ARB, VPROG_INTERACTION_DETAIL, "interaction_detail.vfp" },
+	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_INTERACTION_DETAIL, "interaction_detail.vfp" },
 
 	// additional programs can be dynamically specified in materials
 };
@@ -492,6 +605,48 @@ static ID_INLINE bool isARBidentifierChar( int c ) {
 	      || (c >= 'a' && c <= 'z');
 }
 
+static const char *arbPreloadedText;
+
+static char *R_ReadARBProgramText( const char *name, int depth = 0 ) {
+	char *fileBuffer = NULL;
+	fileSystem->ReadFile( va( "glprogs/%s", name ), (void **)&fileBuffer, NULL );
+	if ( !fileBuffer ) {
+		return NULL;
+	}
+	idStr text;
+	const char *line = fileBuffer;
+	while ( *line ) {
+		const char *lineEnd = strchr( line, '\n' );
+		const int len = lineEnd ? lineEnd - line + 1 : strlen( line );
+		const char *p = line;
+		while ( *p == ' ' || *p == '\t' ) {
+			p++;
+		}
+		const char *q1 = NULL, *q2 = NULL;
+		if ( !idStr::Cmpn( p, "#include", 8 ) ) {
+			q1 = strchr( p, '"' );
+			q2 = q1 ? strchr( q1 + 1, '"' ) : NULL;
+		}
+		if ( q2 && q2 < line + len && depth < 4 ) {
+			idStr include;
+			include.Append( q1 + 1, q2 - q1 - 1 );
+			char *included = R_ReadARBProgramText( include.c_str(), depth + 1 );
+			if ( included ) {
+				text += included;
+				text += "\n";
+				Mem_Free( included );
+			} else {
+				common->Warning( "glprogs/%s: include file '%s' not found", name, include.c_str() );
+			}
+		} else {
+			text.Append( line, len );
+		}
+		line += len;
+	}
+	fileSystem->FreeFile( fileBuffer );
+	return Mem_CopyString( text.c_str() );
+}
+
 void R_LoadARBProgram( int progIndex ) {
 	int		ofs;
 	int		err;
@@ -518,16 +673,21 @@ void R_LoadARBProgram( int progIndex ) {
 
 		// load the program even if we don't support it, so
 		// fs_copyfiles can generate cross-platform data dumps
-		fileSystem->ReadFile( fullPath.c_str(), (void **)&fileBuffer, NULL );
-		if ( !fileBuffer ) {
-			common->Printf( ": File not found\n" );
-			return;
-		}
+		if ( arbPreloadedText ) {
+			buffer = (char *)_alloca( strlen( arbPreloadedText ) + 1 );
+			strcpy( buffer, arbPreloadedText );
+		} else {
+			fileBuffer = R_ReadARBProgramText( progs[progIndex].name );
+			if ( !fileBuffer ) {
+				common->Printf( ": File not found\n" );
+				return;
+			}
 
-		// copy to stack memory and free
-		buffer = (char *)_alloca( strlen( fileBuffer ) + 1 );
-		strcpy( buffer, fileBuffer );
-		fileSystem->FreeFile( fileBuffer );
+			// copy to stack memory and free
+			buffer = (char *)_alloca( strlen( fileBuffer ) + 1 );
+			strcpy( buffer, fileBuffer );
+			Mem_Free( fileBuffer );
+		}
 	}
 
 	if ( !glConfig.isInitialized ) {
@@ -752,6 +912,22 @@ int R_FindARBProgram( GLenum target, const char *program ) {
 	progs[i].target = target;
 	idStr::Copynz( progs[i].name, program, sizeof( progs[i].name ) );
 
+	if ( !R_ThreadOwnsGLContext() && glConfig.isInitialized ) {
+		progs[i].ident = (program_t)( PROG_USER + i );
+		char *fileBuffer = R_ReadARBProgramText( progs[i].name );
+		if ( fileBuffer ) {
+			char *text = strdup( fileBuffer );
+			Mem_Free( fileBuffer );
+			R_RunOnGLThread( [i, text]() {
+				arbPreloadedText = text;
+				R_LoadARBProgram( i );
+				arbPreloadedText = NULL;
+				free( text );
+			} );
+		}
+		return progs[i].ident;
+	}
+
 	R_LoadARBProgram( i );
 
 	return progs[i].ident;
@@ -763,6 +939,8 @@ R_ReloadARBPrograms_f
 ==================
 */
 void R_ReloadARBPrograms_f( const idCmdArgs &args ) {
+	R_SMP_TakeContext();
+
 	int		i;
 
 	common->Printf( "----- R_ReloadARBPrograms -----\n" );

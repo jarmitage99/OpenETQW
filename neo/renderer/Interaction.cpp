@@ -271,6 +271,32 @@ static bool	R_ClipTriangleToLight( const idVec3 &a, const idVec3 &b, const idVec
 	return true;
 }
 
+static byte *R_ETQW_LightTriSides( const idRenderEntityLocal *ent, const srfTriangles_t *tri, const idRenderLightLocal *light ) {
+	if ( ( !light->parms.etqwOutsideOnly && !light->parms.etqwInsideOnly ) || !R_ETQW_EntitySplitsLight( ent ) ) {
+		return NULL;
+	}
+	idRenderWorldLocal *world = ent->world;
+	const bool wantOutside = light->parms.etqwOutsideOnly;
+	const bool entOutside = R_ETQW_EntityOutside( const_cast<idRenderEntityLocal *>( ent ) );
+	const int numTris = tri->numIndexes / 3;
+	byte *mask = (byte *)R_StaticAlloc( numTris );
+	for ( int i = 0; i < numTris; i++ ) {
+		const idDrawVert &a = tri->verts[ tri->indexes[i * 3 + 0] ];
+		const idDrawVert &b = tri->verts[ tri->indexes[i * 3 + 1] ];
+		const idDrawVert &c = tri->verts[ tri->indexes[i * 3 + 2] ];
+		idVec3 normal = a.normal + b.normal + c.normal;
+		normal.Normalize();
+		const idVec3 center = ent->parms.origin + ( ( a.xyz + b.xyz + c.xyz ) * ( 1.0f / 3.0f ) ) * ent->parms.axis;
+		int area = world->PointInArea( center + ( normal * ent->parms.axis ) * 8.0f );
+		if ( area < 0 ) {
+			area = world->PointInArea( center );
+		}
+		const bool outside = area >= 0 ? world->EtqwAreaIsOutside( area ) : entOutside;
+		mask[i] = outside == wantOutside;
+	}
+	return mask;
+}
+
 /*
 ====================
 R_CreateLightTris
@@ -299,8 +325,11 @@ static srfTriangles_t *R_CreateLightTris( const idRenderEntityLocal *ent,
 	numIndexes = 0;
 	indexes = NULL;
 
+	byte *etqwSides = R_ETQW_LightTriSides( ent, tri, light );
+
 	// it is debatable if non-shadowing lights should light back faces. we aren't at the moment
 	if ( r_lightAllBackFaces.GetBool() || light->lightShader->LightEffectsBackSides()
+			|| ( light->lightShader == R_ETQW_SunLightShader() && R_ETQW_UnifiedSunActive() )
 			|| shader->ReceivesLightingOnBackSides()
 				|| ent->parms.noSelfShadow || ent->parms.noShadow  ) {
 		includeBackFaces = true;
@@ -329,7 +358,7 @@ static srfTriangles_t *R_CreateLightTris( const idRenderEntityLocal *ent,
 
 		// if we aren't self shadowing, let back facing triangles get
 		// through so the smooth shaded bump maps light all the way around
-		if ( includeBackFaces ) {
+		if ( includeBackFaces && !etqwSides ) {
 
 			// the whole surface is lit so the light surface just references the indexes of the ambient surface
 			R_ReferenceStaticTriSurfIndexes( newTri, tri );
@@ -346,8 +375,11 @@ static srfTriangles_t *R_CreateLightTris( const idRenderEntityLocal *ent,
 			indexes = newTri->indexes;
 			const byte *facing = cullInfo.facing;
 			for ( faceNum = i = 0; i < tri->numIndexes; i += 3, faceNum++ ) {
-				if ( !facing[ faceNum ] ) {
+				if ( !includeBackFaces && !facing[ faceNum ] ) {
 					c_backfaced++;
+					continue;
+				}
+				if ( etqwSides && !etqwSides[ faceNum ] ) {
 					continue;
 				}
 				indexes[numIndexes+0] = tri->indexes[i+0];
@@ -386,6 +418,10 @@ static srfTriangles_t *R_CreateLightTris( const idRenderEntityLocal *ent,
 				}
 			}
 
+			if ( etqwSides && !etqwSides[ faceNum ] ) {
+				continue;
+			}
+
 			i1 = tri->indexes[i+0];
 			i2 = tri->indexes[i+1];
 			i3 = tri->indexes[i+2];
@@ -420,6 +456,10 @@ static srfTriangles_t *R_CreateLightTris( const idRenderEntityLocal *ent,
 
 		// decrease the size of the memory block to the size of the number of used indexes
 		R_ResizeStaticTriSurfIndexes( newTri, numIndexes );
+	}
+
+	if ( etqwSides ) {
+		R_StaticFree( etqwSides );
 	}
 
 	if ( !numIndexes ) {
@@ -896,7 +936,7 @@ void idInteraction::CreateInteraction( const idRenderModel *model ) {
 		}
 
 		// generate a lighted surface and add it
-		if ( shader->ReceivesLighting() ) {
+		if ( lightShader->IsFogLight() ? shader->ReceivesFog() : shader->ReceivesLighting() ) {
 			if ( tri->ambientViewCount == tr.viewCount ) {
 				sint->lightTris = R_CreateLightTris( entityDef, tri, lightDef, shader, sint->cullInfo );
 			} else {

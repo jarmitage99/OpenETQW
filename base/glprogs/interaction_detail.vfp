@@ -1,0 +1,27 @@
+# interaction.vfp with detail maps
+# texture[8..10]	bump, specular, weight detail
+# env[80]		detail scale xy, offset zw
+# env[81]		depth to distance, detail fades from 22500 to 25000 units
+#include "interaction_a.inc"
+TEMP	dtc, dtlWeight, dtl, dtlFade;
+MAD		dtc.xy, fragment.texcoord[1], program.env[80], program.env[80].zwzw;
+TEX		dtlWeight, fragment.texcoord[4], texture[10], 2D;
+MAD		dtlFade.x, fragment.position.z, 2.0, program.env[81].x;
+RCP		dtlFade.x, dtlFade.x;
+MUL		dtlFade.x, dtlFade.x, program.env[81].y;
+MAD_SAT	dtlFade.x, dtlFade.x, -0.0004, 10.0;
+MUL		dtlWeight, dtlWeight, dtlFade.x;
+TEX		dtl, dtc, texture[8], 2D;
+MAD		dtl.xy, dtl.agbr, 2.0, -1.0;
+MAD		bump.xy, dtlWeight.x, dtl, bump;
+MOV		bump.z, 0;
+DP3		dtl.x, bump, bump;
+ADD		dtl.x, 1, -dtl.x;
+ABS		dtl.x, dtl.x;
+RSQ		dtl.x, dtl.x;
+RCP		bump.z, dtl.x;
+#include "interaction_b.inc"
+TEX		dtl, dtc, texture[9], 2D;
+ADD		dtl, dtl, -0.5;
+MAD		gloss, dtlWeight.x, dtl, gloss;
+#include "interaction_c.inc"

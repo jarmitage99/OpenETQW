@@ -1,0 +1,38 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+PARAM	defaultCoord = { 0.5, 0.5, 0.0, 1.0 };
+TEMP	R1;
+
+MOV		R1, defaultCoord;
+DP4		R1.x, vertex.position, program.env[76];
+DP4		R1.y, vertex.position, program.env[77];
+DP4		result.texcoord[0].x, R1, program.local[6];
+DP4		result.texcoord[0].y, R1, program.local[7];
+MOV		result.texcoord[0].z, 0;
+DP4		result.texcoord[0].w, vertex.position, program.env[78];
+
+DP4		result.texcoord[2].x, R1, program.local[8];
+DP4		result.texcoord[2].y, R1, program.local[9];
+MOV		result.texcoord[2].z, 0;
+DP4		result.texcoord[2].w, vertex.position, program.env[78];
+
+MOV		result.texcoord[1], defaultCoord;
+DP4		result.texcoord[1].x, vertex.position, program.env[79];
+
+MOV		result.color, program.local[2];
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+TEMP	R0, R1, R2;
+
+TEX		R0, fragment.texcoord[0], texture[0], 2D;
+TEX		R1, fragment.texcoord[2], texture[0], 2D;
+TEX		R2, fragment.texcoord[1], texture[1], 2D;
+MAX		R0, R1, R0;
+MUL		R0, R0, R2;
+MUL		result.color, fragment.color, R0;
+
+END

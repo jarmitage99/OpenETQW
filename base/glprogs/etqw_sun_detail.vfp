@@ -1,0 +1,29 @@
+# etqw_sun.vfp with detail maps
+# texture 8..10  bump, specular, weight detail
+# env[80]     detail scale xy, offset zw
+# env[81]     depth to distance, detail fades from 22500 to 25000 units
+#include "etqw_sun_a.inc"
+TEMP	dtc, dtlWeight, dtl;
+MAD		dtc.xy, fragment.texcoord[1], program.env[80], program.env[80].zwzw;
+TEX		dtlWeight, fragment.texcoord[4], texture[10], 2D;
+TEMP	dtlFade;
+MAD		dtlFade.x, fragment.position.z, 2.0, program.env[81].x;
+RCP		dtlFade.x, dtlFade.x;
+MUL		dtlFade.x, dtlFade.x, program.env[81].y;
+MAD_SAT	dtlFade.x, dtlFade.x, -0.0004, 10.0;
+MUL		dtlWeight, dtlWeight, dtlFade.x;
+TEX		dtl, dtc, texture[8], 2D;
+MOV		dtl.x, dtl.a;
+MAD		dtl.xy, dtl, scaleTwo, subOne;
+MAD		N.xy, dtlWeight.x, dtl, N;
+MOV		N.z, 0;
+DP3		dtl.x, N, N;
+ADD		dtl.x, 1, -dtl.x;
+ABS		dtl.x, dtl.x;
+RSQ		dtl.x, dtl.x;
+RCP		N.z, dtl.x;
+#include "etqw_sun_b.inc"
+TEX		dtl, dtc, texture[9], 2D;
+ADD		dtl, dtl, -0.5;
+MAD		spec, dtlWeight.x, dtl, spec;
+#include "etqw_sun_c.inc"

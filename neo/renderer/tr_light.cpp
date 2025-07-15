@@ -394,6 +394,10 @@ viewEntity_t *R_SetEntityDefViewEntity( idRenderEntityLocal *def ) {
 
 	// set the model and modelview matricies
 	vModel = (viewEntity_t *)R_ClearedFrameAlloc( sizeof( *vModel ) );
+	vModel->ambientCube = R_ETQW_AmbientCubeOfEntity( def );
+	vModel->etqwInside = def->etqwInside;
+	vModel->etqwSunCaster = !def->parms.noShadow && !def->parms.noSunShadow;
+	vModel->xrayIndex = def->parms.xrayIndex;
 	vModel->entityDef = def;
 
 	// the scissorRect will be expanded as the model bounds is accepted into visible portal chains
@@ -507,6 +511,8 @@ viewLight_t *R_SetLightDefViewLight( idRenderLightLocal *light ) {
 	vLight->frustumTris = light->frustumTris;
 	vLight->falloffImage = light->falloffImage;
 	vLight->lightShader = light->lightShader;
+	vLight->noSpecular = light->parms.noSpecular;
+	vLight->etqwFade = 1.0f;
 	vLight->shaderRegisters = NULL;		// allocated and evaluated in R_AddLightSurfaces
 
 	// link the view light
@@ -547,12 +553,76 @@ Both shadow and light surfaces have been generated.  Either or both surfaces may
 
 =================
 */
+static bool R_ETQW_EntityTouchesArea( const idRenderEntityLocal *edef, bool outside ) {
+	for ( areaReference_t *ref = edef->entityRefs; ref; ref = ref->ownerNext ) {
+		if ( edef->world->EtqwAreaIsOutside( ref->area->areaNum ) == outside ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool R_ETQW_EntityOutside( idRenderEntityLocal *edef ) {
+	const int area = R_ETQW_AreaOfEntity( edef );
+	if ( area >= 0 ) {
+		return edef->world->EtqwAreaIsOutside( area );
+	}
+	return !edef->entityRefs || R_ETQW_EntityTouchesArea( edef, true );
+}
+
+bool R_ETQW_EntitySplitsLight( const idRenderEntityLocal *edef ) {
+	if ( !edef->parms.hModel || edef->parms.hModel->IsDynamicModel() != DM_STATIC || !edef->world ) {
+		return false;
+	}
+	return R_ETQW_EntityTouchesArea( edef, true ) && R_ETQW_EntityTouchesArea( edef, false );
+}
+
+static bool R_ETQW_LightSkipsEntity( const idRenderLightLocal *ldef, idRenderEntityLocal *edef ) {
+	if ( !ldef->parms.etqwOutsideOnly && !ldef->parms.etqwInsideOnly ) {
+		return false;
+	}
+	if ( R_ETQW_EntitySplitsLight( edef ) ) {
+		return false;
+	}
+	const bool outside = R_ETQW_EntityOutside( edef );
+	return ldef->parms.etqwOutsideOnly ? !outside : outside;
+}
+
 void idRenderWorldLocal::CreateLightDefInteractions( idRenderLightLocal *ldef ) {
 	areaReference_t		*eref;
 	areaReference_t		*lref;
 	idRenderEntityLocal		*edef;
 	portalArea_t	*area;
 	idInteraction	*inter;
+
+	if ( tr.viewDef && ldef->parms.parallel && ( ldef->parms.noShadows || !ldef->lightShader->LightCastsShadows() ) ) {
+		for ( viewEntity_t *vEnt = tr.viewDef->viewEntitys; vEnt; vEnt = vEnt->next ) {
+			edef = vEnt->entityDef;
+			if ( !edef || ( edef->parms.noDynamicInteractions && edef->world->generateAllInteractionsCalled ) ) {
+				continue;
+			}
+			if ( R_ETQW_LightSkipsEntity( ldef, edef ) ) {
+				continue;
+			}
+			if ( r_useInteractionTable.GetBool() && this->interactionTable ) {
+				inter = this->interactionTable[ ldef->index * this->interactionTableWidth + edef->index ];
+			} else {
+				for ( inter = edef->firstInteraction; inter != NULL; inter = inter->entityNext ) {
+					if ( inter->lightDef == ldef ) {
+						break;
+					}
+				}
+			}
+			if ( inter ) {
+				continue;
+			}
+			inter = idInteraction::AllocAndLink( edef, ldef );
+			if ( R_CullLocalBox( edef->referenceBounds, vEnt->modelMatrix, 6, ldef->frustum ) ) {
+				inter->MakeEmpty();
+			}
+		}
+		return;
+	}
 
 	for ( lref = ldef->references ; lref ; lref = lref->ownerNext ) {
 		area = lref->area;
@@ -626,6 +696,10 @@ void idRenderWorldLocal::CreateLightDefInteractions( idRenderLightLocal *ldef ) 
 				}
 			}
 
+			if ( R_ETQW_LightSkipsEntity( ldef, edef ) ) {
+				continue;
+			}
+
 			//
 			// create a new interaction, but don't do any work other than bbox to frustum culling
 			//
@@ -659,6 +733,15 @@ void idRenderWorldLocal::CreateLightDefInteractions( idRenderLightLocal *ldef ) 
 
 //===============================================================================================================
 
+static const srfTriangles_t *R_SnapshotTri( const srfTriangles_t *tri ) {
+	if ( !tri ) {
+		return NULL;
+	}
+	srfTriangles_t *copy = (srfTriangles_t *)R_FrameAlloc( sizeof( *copy ) );
+	memcpy( copy, tri, sizeof( *copy ) );
+	return copy;
+}
+
 /*
 =================
 R_LinkLightSurf
@@ -674,7 +757,7 @@ void R_LinkLightSurf( const drawSurf_t **link, const srfTriangles_t *tri, const 
 
 	drawSurf = (drawSurf_t *)R_FrameAlloc( sizeof( *drawSurf ) );
 
-	drawSurf->geo = tri;
+	drawSurf->geo = R_SnapshotTri( tri );
 	drawSurf->space = space;
 	drawSurf->material = shader;
 	drawSurf->scissorRect = scissor;
@@ -810,7 +893,14 @@ idScreenRect	R_CalcLightScissorRectangle( viewLight_t *vLight ) {
 	if ( vLight->lightDef->parms.pointLight ) {
 		idBounds bounds;
 		idRenderLightLocal *lightDef = vLight->lightDef;
-		tr.viewDef->viewFrustum.ProjectionBounds( idBox( lightDef->parms.origin, lightDef->parms.lightRadius, lightDef->parms.axis ), bounds );
+		idBox box( lightDef->parms.origin, lightDef->parms.lightRadius, lightDef->parms.axis );
+		if ( box.ContainsPoint( tr.viewDef->renderView.vieworg ) ) {
+			r.x1 = r.y1 = 0;
+			r.x2 = ( tr.viewDef->viewport.x2 - tr.viewDef->viewport.x1 ) - 1;
+			r.y2 = ( tr.viewDef->viewport.y2 - tr.viewDef->viewport.y1 ) - 1;
+			return r;
+		}
+		tr.viewDef->viewFrustum.ProjectionBounds( box, bounds );
 		return R_ScreenRectFromViewFrustumBounds( bounds );
 	}
 
@@ -1202,9 +1292,23 @@ void R_AddDrawSurf( const srfTriangles_t *tri, const viewEntity_t *space, const 
 	float			generatedShaderParms[MAX_ENTITY_SHADER_PARMS];
 
 	drawSurf = (drawSurf_t *)R_FrameAlloc( sizeof( *drawSurf ) );
-	drawSurf->geo = tri;
+	drawSurf->geo = R_SnapshotTri( tri );
 	drawSurf->space = space;
 	drawSurf->material = shader;
+
+	if ( shader->HasCinematic() ) {
+		R_SMP_SyncThisFrame();
+	}
+
+	if ( !tr.viewDef->etqwMegaBase ) {
+		for ( int i = 0; i < shader->GetNumStages(); i++ ) {
+			const shaderStage_t *stage = shader->GetStage( i );
+			if ( stage->newStage && stage->newStage->etqwMegaTexture && stage->texture.image ) {
+				tr.viewDef->etqwMegaBase = stage->texture.image;
+				break;
+			}
+		}
+	}
 	drawSurf->scissorRect = scissor;
 	drawSurf->sort = shader->GetSort() + tr.sortOffset;
 
@@ -1453,6 +1557,10 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 				{
 					particle_radius = prt->SofteningRadius( surf->id );
 				}
+				else if ( tri->verts != NULL && tri->numVerts >= 4 && !idStr::Cmp( def->parms.hModel->Name(), "_BSE_Snapshot_" ) )
+				{
+					particle_radius = ( tri->verts[0].xyz - tri->verts[3].xyz ).Length() * 0.5f;
+				}
 			}
 
 			// add the surface for drawing
@@ -1507,6 +1615,16 @@ void R_AddModelSurfaces( void ) {
 	// go through each entity that is either visible to the view, or to
 	// any light that intersects the view (for shadows)
 	for ( vEntity = tr.viewDef->viewEntitys; vEntity; vEntity = vEntity->next ) {
+		struct entityTimer_t {
+			const viewEntity_t *	vEntity;
+			double					start;
+			~entityTimer_t() {
+				const double msec = Sys_MillisecondsPrecise() - start;
+				if ( r_showHitches.GetFloat() > 0.0f && msec > r_showHitches.GetFloat() * 0.5f ) {
+					common->Printf( "SLOW model %s: %.1f msec\n", vEntity->entityDef->parms.hModel ? vEntity->entityDef->parms.hModel->Name() : "-", msec );
+				}
+			}
+		} entityTimer = { vEntity, Sys_MillisecondsPrecise() };
 
 		if ( r_useEntityScissors.GetBool() ) {
 			// calculate the screen area covered by the entity
@@ -1532,13 +1650,13 @@ void R_AddModelSurfaces( void ) {
 			tr.viewDef->renderView.time = game->GetTimeGroupTime( vEntity->entityDef->parms.timeGroup );
 		}
 
-		if ( tr.viewDef->isXraySubview && vEntity->entityDef->parms.xrayIndex == 1 ) {
+		if ( tr.viewDef->isXraySubview && vEntity->xrayIndex == 1 ) {
 			if ( vEntity->entityDef->parms.timeGroup ) {
 				tr.viewDef->floatTime = oldFloatTime;
 				tr.viewDef->renderView.time = oldTime;
 			}
 			continue;
-		} else if ( !tr.viewDef->isXraySubview && vEntity->entityDef->parms.xrayIndex == 2 ) {
+		} else if ( !tr.viewDef->isXraySubview && vEntity->xrayIndex == 2 ) {
 			if ( vEntity->entityDef->parms.timeGroup ) {
 				tr.viewDef->floatTime = oldFloatTime;
 				tr.viewDef->renderView.time = oldTime;
@@ -1575,7 +1693,7 @@ void R_AddModelSurfaces( void ) {
 		// for all the entity / light interactions on this entity, add them to the view
 		//
 		if ( tr.viewDef->isXraySubview ) {
-			if ( vEntity->entityDef->parms.xrayIndex == 2 ) {
+			if ( vEntity->xrayIndex == 2 ) {
 				for ( inter = vEntity->entityDef->firstInteraction; inter != NULL && !inter->IsEmpty(); inter = next ) {
 					next = inter->entityNext;
 					if ( inter->lightDef->viewCount != tr.viewCount ) {
