@@ -1,0 +1,62 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+TEMP	R0, R1;
+
+DP4		result.texcoord[0].x, vertex.texcoord[0], program.local[0];
+DP4		result.texcoord[0].y, vertex.texcoord[0], program.local[1];
+DP4		result.texcoord[1].x, vertex.texcoord[0], program.local[6];
+DP4		result.texcoord[1].y, vertex.texcoord[0], program.local[7];
+
+SUB		R1, vertex.position, program.env[5];
+DP3		result.texcoord[3].x, R1, program.env[6];
+DP3		result.texcoord[3].y, R1, program.env[7];
+DP3		result.texcoord[3].z, R1, program.env[8];
+
+DP3		result.texcoord[4].x, vertex.attrib[9], program.env[6];
+DP3		result.texcoord[4].y, vertex.attrib[10], program.env[6];
+DP3		result.texcoord[4].z, vertex.normal, program.env[6];
+
+DP3		result.texcoord[5].x, vertex.attrib[9], program.env[7];
+DP3		result.texcoord[5].y, vertex.attrib[10], program.env[7];
+DP3		result.texcoord[5].z, vertex.normal, program.env[7];
+
+DP3		result.texcoord[6].x, vertex.attrib[9], program.env[8];
+DP3		result.texcoord[6].y, vertex.attrib[10], program.env[8];
+DP3		result.texcoord[6].z, vertex.normal, program.env[8];
+
+MAD		R0, vertex.color, program.local[3].x, program.local[3].y;
+MUL		result.color, program.local[2], R0;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+TEMP	R0, R1, R2, R4, eye, spec;
+
+TEX		R1, fragment.texcoord[0], texture[4], 2D;
+
+TEX		R0, fragment.texcoord[1], texture[3], 2D;
+MOV		R0.x, R0.a;
+MAD		R2, R0, 2, -1;
+
+DP3		R0.x, R2, fragment.texcoord[4];
+DP3		R0.y, R2, fragment.texcoord[5];
+DP3		R0.z, R2, fragment.texcoord[6];
+
+DP3		eye.w, fragment.texcoord[3], fragment.texcoord[3];
+RSQ		eye.w, eye.w;
+MUL		eye, fragment.texcoord[3], eye.w;
+
+DP3		R2, eye, R0;
+MUL		R2, R2, 2;
+MAD		R4, -R0, R2.x, eye;
+
+DP3_SAT	R0, R4, program.env[38];
+TEX		spec, R0, texture[0], 2D;
+MUL		spec, spec, program.env[39];
+MUL		spec, spec, program.local[5].x;
+MUL		spec, spec, R1.x;
+MUL		result.color, spec, fragment.color.r;
+
+END

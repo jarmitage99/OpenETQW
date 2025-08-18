@@ -1,0 +1,74 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+TEMP	R0, R1;
+
+DP4		result.texcoord[0].x, vertex.texcoord[0], program.local[0];
+DP4		result.texcoord[0].y, vertex.texcoord[0], program.local[1];
+
+SUB		R1, vertex.position, program.env[5];
+DP3		result.texcoord[3].x, R1, program.env[6];
+DP3		result.texcoord[3].y, R1, program.env[7];
+DP3		result.texcoord[3].z, R1, program.env[8];
+
+DP3		result.texcoord[4].x, vertex.attrib[9], program.env[6];
+DP3		result.texcoord[4].y, vertex.attrib[10], program.env[6];
+DP3		result.texcoord[4].z, vertex.normal, program.env[6];
+
+DP3		result.texcoord[5].x, vertex.attrib[9], program.env[7];
+DP3		result.texcoord[5].y, vertex.attrib[10], program.env[7];
+DP3		result.texcoord[5].z, vertex.normal, program.env[7];
+
+DP3		result.texcoord[6].x, vertex.attrib[9], program.env[8];
+DP3		result.texcoord[6].y, vertex.attrib[10], program.env[8];
+DP3		result.texcoord[6].z, vertex.normal, program.env[8];
+
+MAD		R0, vertex.color, program.local[3].x, program.local[3].y;
+MUL		result.color, program.local[2], R0;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+TEMP	diffuse, test, R0, R1, R2, mix, scr, worldNormal, eye, reflection, env, combined, invmix;
+
+TEX		diffuse, fragment.texcoord[0], texture[4], 2D;
+SUB		test, diffuse.w, 0.000001;
+KIL		test.w;
+
+TEX		R0, fragment.texcoord[0], texture[3], 2D;
+MOV		R0.x, R0.a;
+MAD		R2, R0, 2, -1;
+
+MAD		R0, R2, program.local[4], fragment.position;
+MUL		R0.xy, R0, program.env[1];
+MUL		R0.xy, R0, program.env[0];
+TEX		scr, R0, texture[7], 2D;
+
+DP3		worldNormal.x, R2, fragment.texcoord[4];
+DP3		worldNormal.y, R2, fragment.texcoord[5];
+DP3		worldNormal.z, R2, fragment.texcoord[6];
+
+DP3		eye.w, fragment.texcoord[3], fragment.texcoord[3];
+RSQ		eye.w, eye.w;
+MUL		eye, fragment.texcoord[3], eye.w;
+
+DP3		R2, eye, worldNormal;
+MUL		R2, R2, 2;
+MAD		reflection, -worldNormal, R2.x, eye;
+
+DP3		R1, -eye, worldNormal;
+ADD		R1, R1, 1;
+POW		R1, R1.x, program.local[5].y;
+RCP_SAT	mix, R1.x;
+
+TEX		env, reflection, texture[2], CUBE;
+
+MUL		combined, diffuse, fragment.color;
+ADD		combined, combined, scr;
+SUB		invmix, 1, mix;
+MUL		combined, combined, invmix;
+MAD		result.color, env, mix, combined;
+MOV		result.color.a, diffuse;
+
+END
