@@ -1,0 +1,141 @@
+!!ARBvp1.0
+
+# grass, rubbish and small rocks, see tr_stuff.cpp
+#
+# vertex.position   world space
+# texcoord 0        diffuse coordinates
+# color             rgb tint, a = wind weight
+# attrib[9]         xyz normal, w = sqrt( distance scale of the layer ) * 32 / 127
+#
+# local[0]  view origin
+# local[1]  x = fade start, y = 1 / ( fade end - fade start )
+# local[2]  x = wave time, z = r_stuffWind, w = normal bend
+#
+# wind is four sines of position and time, Taylor series
+#
+# outputs: texcoord 0 diffuse, 1 normal, 2 world position, 3 x = fade, color tint
+
+TEMP	vert, r0, r1, r2, r3, r5, r7, disp, d, nrm;
+
+PARAM	taylor = { -0.16666666666666666, 0.0083333333333333, -0.00019841269841270, 0 };
+PARAM	waveDistortX = { 30, 20, 0, 0 };
+PARAM	waveDistortY = { 0, -10, 0, 0 };
+PARAM	waveDirX = { 0.001, 0, 0, 0 };
+PARAM	waveDirY = { 0.001, -0.001, 0, 0 };
+
+MOV		vert, vertex.position;
+MOV		vert.w, 1;
+
+# the arguments of the sines, wrapped to -pi .. pi
+MUL		r0, waveDirX, vert.x;
+MAD		r0, waveDirY, vert.y, r0;
+ADD		r0, r0, program.local[2].x;
+FRC		r0, r0;
+SUB		r0, r0, 0.5;
+MUL		r1, r0, 6.2831853071795865;
+MUL		r2, r1, r1;
+MUL		r3, r2, r1;
+MUL		r5, r3, r2;
+MUL		r7, r5, r2;
+MAD		r0, r3, taylor.x, r1;
+MAD		r0, r5, taylor.y, r0;
+MAD		r0, r7, taylor.z, r0;
+DP4		disp.x, r0, waveDistortX;
+DP4		disp.y, r0, waveDistortY;
+MOV		disp.z, 0;
+# bend the normal with the waves
+MAD		nrm.xyz, disp, program.local[2].w, vertex.attrib[9];
+DP3		nrm.w, nrm, nrm;
+RSQ		nrm.w, nrm.w;
+MUL		nrm.xyz, nrm, nrm.w;
+MOV		nrm.w, vertex.attrib[9].w;
+MUL		disp.xy, disp, vertex.color.w;
+MUL		disp.xy, disp, program.local[2].z;
+ADD		vert.xy, vert, disp;
+
+DP4		result.position.x, state.matrix.mvp.row[0], vert;
+DP4		result.position.y, state.matrix.mvp.row[1], vert;
+DP4		result.position.z, state.matrix.mvp.row[2], vert;
+DP4		result.position.w, state.matrix.mvp.row[3], vert;
+
+# fade by distance * sqrt( distance scale )
+SUB		d, vertex.position, program.local[0];
+DP3		d.w, d, d;
+RSQ		d.w, d.w;
+RCP		d.w, d.w;
+MUL		d.x, vertex.attrib[9].w, 3.96875;
+MUL		d.w, d.w, d.x;
+SUB		d.w, d.w, program.local[1].x;
+MAD		d.w, d.w, -program.local[1].y, 1.0;
+MAX		d.w, d.w, 0.0;
+MIN		result.texcoord[3].x, d.w, 1.0;
+
+MOV		result.texcoord[0], vertex.texcoord[0];
+MOV		result.texcoord[1], nrm;
+MOV		result.texcoord[2], vert;
+MOV		result.color, vertex.color;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_fragment_program_shadow;
+
+# texture[0]  diffuse
+# texture[2]  dither ranks, see tr_dither.cpp
+# texture[3]  _diffusionMask
+# texture[6]  ambient cube
+# texture[7]  sun shadow atlas
+# local[0]    x = alpha test, yz = N.L scale and bias, w = 1 for rocks
+# env[38..40] sun parameters, env[41..57] the shadow maps, see etqw_sunshadow.inc
+
+TEMP	diff, dither, N, lit, amb;
+
+# grass fades with _diffusionMask at 3x, rocks with the dither ranks
+TEMP	noise;
+MUL		dither.xy, fragment.position, 0.0625;
+TEX		dither, dither, texture[2], 2D;
+MAD		dither.x, dither.x, 0.99609375, 0.001953125;
+MUL		noise.xy, fragment.texcoord[0], 3.0;
+TEX		noise, noise, texture[3], 2D;
+LRP		dither.x, program.local[0].w, dither.x, noise.w;
+SUB		dither.x, fragment.texcoord[3].x, dither.x;
+KIL		dither.x;
+
+TEX		diff, fragment.texcoord[0], texture[0], 2D;
+SUB		dither.y, diff.w, program.local[0].x;
+KIL		dither.y;
+
+DP3		N.w, fragment.texcoord[1], fragment.texcoord[1];
+RSQ		N.w, N.w;
+MUL		N.xyz, fragment.texcoord[1], N.w;
+
+# the sun shadow
+TEMP	ssPos, ssNrm;
+MOV		ssPos, fragment.texcoord[2];
+MOV		ssPos.w, 1.0;
+MOV		ssNrm, N;
+#include "etqw_sunshadow.inc"
+
+# sun and ambient cube
+DP3		lit.x, N, program.env[38];
+MAD_SAT	lit.x, lit.x, program.local[0].y, program.local[0].z;
+MUL		lit.x, lit.x, ssLit.x;
+TEX		amb, N, texture[6], CUBE;
+MUL		amb.xyz, amb, program.env[40].x;
+# retail does this per vertex, so it clamps to 0..1
+TEMP	sunc, model;
+MUL_SAT	sunc.xyz, program.env[39], lit.x;
+ADD		sunc.xyz, amb, sunc;
+# rocks: diffuse * ( 2x sun * N.L * shadow + minSpecAmbientColor )
+MAD		model.xyz, program.env[39], lit.x, program.env[66];
+LRP		N.xyz, ssLit.x, 1.0, program.env[67];
+MUL		model.xyz, model, N;
+LRP		lit.xyz, program.local[0].w, model, sunc;
+
+MUL		diff.xyz, diff, fragment.color;
+MUL		lit.xyz, lit, ssDbg;
+MUL		result.color.xyz, diff, lit;
+# glare mask
+MUL_SAT	result.color.w, diff.w, 1.15;
+
+END
