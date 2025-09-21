@@ -1,0 +1,142 @@
+!!ARBvp1.0
+
+# imposter billboards, see etqwInstStatic::AddImposterModel
+#
+# one quad per view angle:
+#   position          the billboard center (world space)
+#   texcoord 0        atlas coordinate of the color view
+#   normal.xy         the corner offset, right and up
+#   normal.z, attrib[10].z   the direction the view was taken from
+#   color.r           min dot( to viewer, view direction )
+#   attrib[9]         cluster center
+#   attrib[10].xy     start and end distance
+#
+# env[5]    view origin
+# env[40]   y = distance scale, z = fade fraction
+# outputs: texcoord 0 color view, 1 normal view, 2..4 tangent frame, 5 coverage near and far
+
+TEMP	toEye, R0, R1, right, pos, vis, fade;
+
+PARAM	up = { 0, 0, 1, 0 };
+
+# same distance scale as maxVisDist
+SUB		R0, program.env[5], vertex.attrib[9];
+DP3		R0.w, R0, R0;
+RSQ		R0.w, R0.w;
+RCP		R0.w, R0.w;
+MUL		R0.w, R0.w, program.env[40].y;
+# coverage of the cluster: ( switch - d ) / ( switch * fade )
+MUL		R1.x, vertex.attrib[10].x, program.env[40].z;
+RCP		R1.x, R1.x;
+SUB		R1.y, vertex.attrib[10].x, R0.w;
+MUL		fade.x, R1.y, R1.x;
+MAX		fade.x, fade.x, 0.0;
+MIN		fade.x, fade.x, 1.0;
+
+SUB		toEye, program.env[5], vertex.position;
+DP3		R1.w, toEye, toEye;
+RSQ		R1.w, R1.w;
+RCP		R1.w, R1.w;
+MUL		R1.w, R1.w, program.env[40].y;
+# coverage at the far end: ( max - d ) / ( max * fade )
+MUL		R1.x, vertex.attrib[10].y, program.env[40].z;
+RCP		R1.x, R1.x;
+SUB		R1.y, vertex.attrib[10].y, R1.w;
+MUL		fade.y, R1.y, R1.x;
+MAX		fade.y, fade.y, 0.0;
+MIN		fade.y, fade.y, 1.0;
+
+# face the viewer around the vertical axis
+MOV		R0, toEye;
+MOV		R0.z, 0;
+DP3		R0.w, R0, R0;
+MAX		R0.w, R0.w, 0.0001;
+RSQ		R0.w, R0.w;
+MUL		R0.xyz, R0, R0.w;			# direction to the viewer
+MOV		right.x, -R0.y;
+MOV		right.y, R0.x;
+MOV		right.z, 0;
+
+# pick the view angle
+MUL		R1.x, R0.x, vertex.normal.z;
+MAD		R1.x, R0.y, vertex.attrib[10].z, R1.x;
+SGE		vis.z, R1.x, vertex.color.x;
+
+# collapse hidden quads
+SLT		vis.x, fade.x, 1.0;
+SLT		vis.y, 0.0, fade.y;
+MUL		vis.x, vis.x, vis.y;
+MUL		vis.x, vis.x, vis.z;
+MUL		R1.xy, vertex.normal, vis.x;
+MOV		pos, vertex.position;
+MAD		pos.xyz, right, R1.x, pos;
+MAD		pos.z, R1.y, 1.0, pos.z;
+MOV		pos.w, 1.0;
+
+DP4		result.position.x, state.matrix.mvp.row[0], pos;
+DP4		result.position.y, state.matrix.mvp.row[1], pos;
+DP4		result.position.z, state.matrix.mvp.row[2], pos;
+DP4		result.position.w, state.matrix.mvp.row[3], pos;
+
+# normals are below the colors in the atlas
+MOV		result.texcoord[0], vertex.texcoord[0];
+ADD		result.texcoord[1], vertex.texcoord[0], { 0, 0.5, 0, 0 };
+
+MOV		result.texcoord[2], right;
+MOV		result.texcoord[3], up;
+MOV		result.texcoord[4], R0;
+MOV		result.texcoord[5], fade;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+# texture[0]  atlas
+# texture[1]  ambient cube map
+# texture[2]  dither ranks
+# env[38]     direction towards the sun
+# env[39]     sun color
+# env[40]     x = ambient cube brightness
+#
+# light = max( N.L, normal.a ) * sun + ambientCube( N )
+
+TEMP	diff, nrm, N, light, amb, dither;
+
+# screen door fade
+MUL		dither.xy, fragment.position, 0.0625;
+TEX		dither, dither, texture[2], 2D;
+MAD		dither.x, dither.x, 0.99609375, 0.001953125;
+SUB		dither.y, fragment.texcoord[5].y, dither.x;
+SUB		dither.x, dither.x, fragment.texcoord[5].x;
+KIL		dither.xyxy;
+
+TEX		diff, fragment.texcoord[0], texture[0], 2D;
+SUB		light.w, diff.w, 0.5;
+KIL		light.w;
+
+TEX		nrm, fragment.texcoord[1], texture[0], 2D;
+MAD		nrm.xyz, nrm, 2.0, -1.0;
+
+MUL		N.xyz, fragment.texcoord[2], -nrm.x;
+MAD		N.xyz, fragment.texcoord[3], nrm.y, N;
+MAD		N.xyz, fragment.texcoord[4], nrm.z, N;
+DP3		N.w, N, N;
+RSQ		N.w, N.w;
+MUL		N.xyz, N, N.w;
+
+DP3		light.x, N, program.env[38];
+MAX		light.x, light.x, nrm.w;
+MAX		light.x, light.x, 0;
+MUL		light.xyz, program.env[39], light.x;
+
+TEX		amb, N, texture[1], CUBE;
+MAD		light.xyz, amb, program.env[40].x, light;
+
+MUL		diff.xyz, diff, light;
+# r_etqwImposterDebug
+LRP		result.color.xyz, program.env[40].w, { 1, 0, 0, 0 }, diff;
+# glare mask
+MOV		result.color.w, diff.w;
+
+END
