@@ -1,0 +1,33 @@
+!!ARBvp1.0
+OPTION ARB_position_invariant;
+
+# cube map reflection without a normal map
+# env[5]	eye position in model space
+
+SUB		result.texcoord[0], program.env[5], vertex.position;
+MOV		result.texcoord[1], vertex.normal;
+MOV		result.color, vertex.color;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+# texture[0]	environment cube map
+
+TEMP	eye, normal, reflected;
+
+DP3		normal.w, fragment.texcoord[1], fragment.texcoord[1];
+RSQ		normal.w, normal.w;
+MUL		normal.xyz, fragment.texcoord[1], normal.w;
+
+# no need to normalize a cube map lookup
+MOV		eye, fragment.texcoord[0];
+DP3		reflected.w, normal, eye;
+ADD		reflected.w, reflected.w, reflected.w;
+MAD		reflected.xyz, reflected.w, normal, -eye;
+
+TEX		reflected, reflected, texture[0], CUBE;
+MUL		result.color, reflected, fragment.color;
+
+END

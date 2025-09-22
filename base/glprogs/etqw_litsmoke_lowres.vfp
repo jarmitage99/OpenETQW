@@ -1,0 +1,61 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+# etqw_litsmoke.vfp for the half resolution smoke buffer
+# premultiplied, tested against etqw_depthdown.vfp depth
+# color = texture * gradient( u ) * vertex color
+# u = dot( st * 2 - 1, sunT.xy ) * 0.5 + 0.5
+# env[5]    view origin
+# env[38]   direction towards the sun
+# attrib 9  s direction of the sprite
+
+TEMP	n, b, t, s, st;
+
+# normal towards the viewer
+SUB		n, program.env[5], vertex.position;
+DP3		n.w, n, n;
+RSQ		n.w, n.w;
+MUL		n.xyz, n, n.w;
+
+# bino = n x tangent, tang = n x bino
+XPD		b, n, vertex.attrib[9];
+XPD		t, n, b;
+
+# sun in the billboard plane
+DP3		s.x, program.env[38], t;
+DP3		s.y, program.env[38], b;
+MOV		s.z, 0;
+DP3		s.w, s, s;
+MAX		s.w, s.w, 0.000001;
+RSQ		s.w, s.w;
+MUL		s.xy, s, s.w;
+
+MAD		st.xy, vertex.texcoord[0], 2, -1;
+MOV		st.z, 0;
+DP3		result.texcoord[1].x, st, s;
+MOV		result.texcoord[0], vertex.texcoord[0];
+MOV		result.color, vertex.color;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+# texture[0]  smoke
+# env[73]     gradient start (ambientColor), env[74] end (highLightColor)
+
+TEMP	color, u, light, softCoord;
+
+TEX		color, fragment.texcoord[0], texture[0], 2D;
+MAD_SAT	u.x, fragment.texcoord[1].x, 0.5, 0.5;
+LRP		light, u.x, program.env[74], program.env[73];
+MUL		color, color, light;
+MUL		color, color, fragment.color;
+MUL		softCoord.xy, fragment.position, 2.0;
+MUL		softCoord.xy, softCoord, program.env[22];
+#include "etqw_softsmoke.inc"
+MUL		color.w, color.w, soft.x;
+# premultiplied, ONE, ONE_MINUS_SRC_ALPHA
+MUL		result.color.xyz, color, color.w;
+MOV		result.color.w, color.w;
+
+END

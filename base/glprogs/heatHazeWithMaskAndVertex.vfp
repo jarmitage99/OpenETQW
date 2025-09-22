@@ -1,0 +1,24 @@
+!!ARBvp1.0
+OPTION ARB_position_invariant;
+
+# heat haze scaled by a mask and the vertex color, local[0] normal map scroll
+
+MOV		result.texcoord[0], vertex.texcoord[0];
+ADD		result.texcoord[1], vertex.texcoord[0], program.local[0];
+MOV		result.color, vertex.color;
+#include "heathaze_vertex.inc"
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+# texture[2]	mask, near black is not drawn
+
+TEMP	haze;
+TEX		haze, fragment.texcoord[0], texture[2], 2D;
+MAD		haze.xy, haze, fragment.color, -0.01;
+KIL		haze;
+#include "heathaze_fragment.inc"
+
+END

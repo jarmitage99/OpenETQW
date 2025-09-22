@@ -1,0 +1,77 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+# blends the half resolution smoke over the view
+
+MOV		result.texcoord[0], vertex.texcoord[0];
+
+END
+
+!!ARBfp1.0
+
+# texture[0]  smoke, premultiplied
+# texture[1]  smoke buffer depth
+# texture[2]  _currentDepth
+# env[22]     1 / _currentDepth size
+# local[0]    xy viewport origin, zw 1 / smoke buffer size
+# bilinear, or the closest depth texel across a depth edge
+
+TEMP	pix, half, base, uv0, uv1, uv2, uv3, full, d, r, c, best, bestColor, rmax, t;
+
+SUB		pix.xy, fragment.position, program.local[0];
+MUL		full.xy, pix, program.env[22];
+TEX		full, full, texture[2], 2D;
+SUB		full.x, 1, full.x;
+MAX		full.x, full.x, 0.0000001;
+
+MAD		half.xy, pix, 0.5, -0.5;
+FLR		base.xy, half;
+ADD		base.xy, base, 0.5;
+MUL		uv0.xy, base, program.local[0].zwzw;
+ADD		uv1.xy, base, { 1, 0, 0, 0 };
+MUL		uv1.xy, uv1, program.local[0].zwzw;
+ADD		uv2.xy, base, { 0, 1, 0, 0 };
+MUL		uv2.xy, uv2, program.local[0].zwzw;
+ADD		uv3.xy, base, { 1, 1, 0, 0 };
+MUL		uv3.xy, uv3, program.local[0].zwzw;
+
+# | ( 1 - dfull ) / ( 1 - di ) - 1 |
+TEX		d.x, uv0, texture[1], 2D;
+TEX		t.x, uv1, texture[1], 2D;
+MOV		d.y, t.x;
+TEX		t.x, uv2, texture[1], 2D;
+MOV		d.z, t.x;
+TEX		t.x, uv3, texture[1], 2D;
+MOV		d.w, t.x;
+SUB		d, 1, d;
+MAX		d, d, 0.0000001;
+RCP		r.x, d.x;
+RCP		r.y, d.y;
+RCP		r.z, d.z;
+RCP		r.w, d.w;
+MAD		r, r, full.x, -1;
+ABS		r, r;
+
+# closest texel
+TEX		bestColor, uv0, texture[0], 2D;
+MOV		best.x, r.x;
+TEX		c, uv1, texture[0], 2D;
+SUB		t.x, r.y, best.x;
+CMP		bestColor, t.x, c, bestColor;
+MIN		best.x, best.x, r.y;
+TEX		c, uv2, texture[0], 2D;
+SUB		t.x, r.z, best.x;
+CMP		bestColor, t.x, c, bestColor;
+MIN		best.x, best.x, r.z;
+TEX		c, uv3, texture[0], 2D;
+SUB		t.x, r.w, best.x;
+CMP		bestColor, t.x, c, bestColor;
+
+# no edge, use the filtered smoke
+MAX		rmax.x, r.x, r.y;
+MAX		rmax.x, rmax.x, r.z;
+MAX		rmax.x, rmax.x, r.w;
+TEX		c, fragment.texcoord[0], texture[0], 2D;
+SUB		t.x, rmax.x, 0.1;
+CMP		result.color, t.x, c, bestColor;
+
+END

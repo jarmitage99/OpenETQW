@@ -1,0 +1,37 @@
+!!ARBfp1.0
+# nodhewm3gammahack
+# postprocess/blur_bilinear, 8 taps, weights 1, 0.8, 0.6, 0.4 normalized
+# env[62] one texel along the blur direction
+
+TEMP	c, t, o;
+
+MUL		o, program.env[62], 0.5;
+ADD		t, fragment.texcoord[0], o;
+TEX		t, t, texture[0], 2D;
+MUL		c, t, 0.178571;
+SUB		t, fragment.texcoord[0], o;
+TEX		t, t, texture[0], 2D;
+MAD		c, t, 0.178571, c;
+MUL		o, program.env[62], 2.5;
+ADD		t, fragment.texcoord[0], o;
+TEX		t, t, texture[0], 2D;
+MAD		c, t, 0.142857, c;
+SUB		t, fragment.texcoord[0], o;
+TEX		t, t, texture[0], 2D;
+MAD		c, t, 0.142857, c;
+MUL		o, program.env[62], 4.5;
+ADD		t, fragment.texcoord[0], o;
+TEX		t, t, texture[0], 2D;
+MAD		c, t, 0.107143, c;
+SUB		t, fragment.texcoord[0], o;
+TEX		t, t, texture[0], 2D;
+MAD		c, t, 0.107143, c;
+MUL		o, program.env[62], 6.5;
+ADD		t, fragment.texcoord[0], o;
+TEX		t, t, texture[0], 2D;
+MAD		c, t, 0.071429, c;
+SUB		t, fragment.texcoord[0], o;
+TEX		t, t, texture[0], 2D;
+MAD		result.color, t, 0.071429, c;
+
+END

@@ -1,0 +1,57 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+MOV		result.texcoord[0], vertex.texcoord[0];
+SUB		result.texcoord[1], vertex.texcoord[0], program.local[0];
+MOV		result.texcoord[2], vertex.attrib[9];
+MOV		result.texcoord[3], vertex.attrib[10];
+MOV		result.texcoord[4], vertex.normal;
+
+# linear fog, env[5] view origin, env[75] fogDepths
+TEMP	fogD;
+SUB		fogD, vertex.position, program.env[5];
+DP3		fogD.w, fogD, fogD;
+RSQ		fogD.w, fogD.w;
+RCP		fogD.w, fogD.w;
+MAD		fogD.w, fogD.w, program.env[75].z, program.env[75].w;
+MAX		fogD.w, fogD.w, 0.0;
+MIN		fogD.w, fogD.w, 1.0;
+MOV		result.color.xyz, vertex.color;
+MAD		result.color.w, -vertex.color.w, fogD.w, vertex.color.w;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+TEMP	diff, N, W, amb, t;
+
+TEX		diff, fragment.texcoord[0], texture[0], 2D;
+SUB		t.x, diff.w, 0.01;
+KIL		t.x;
+
+TEX		N, fragment.texcoord[1], texture[1], 2D;
+MOV		N.x, N.a;
+MAD		N.xy, N, 2, -1;
+MUL		t.x, N.x, N.x;
+MAD		t.x, N.y, N.y, t.x;
+ADD		t.x, 1, -t.x;
+MAX		t.x, t.x, 0.0001;
+RSQ		t.y, t.x;
+MUL		N.z, t.x, t.y;
+
+MUL		W.xyz, fragment.texcoord[2], N.x;
+MAD		W.xyz, fragment.texcoord[3], N.y, W;
+MAD		W.xyz, fragment.texcoord[4], N.z, W;
+DP3		W.w, W, W;
+RSQ		W.w, W.w;
+MUL		W.xyz, W, W.w;
+TEX		amb, W, texture[2], CUBE;
+MUL		amb.xyz, amb, program.env[40].x;
+DP3_SAT	t.z, W, program.env[38];
+MAD		amb.xyz, program.env[39], t.z, amb;
+
+MUL		diff, diff, fragment.color;
+MUL		result.color.xyz, diff, amb;
+MOV		result.color.w, diff.w;
+
+END

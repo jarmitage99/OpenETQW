@@ -1,0 +1,61 @@
+!!ARBvp1.0
+OPTION ARB_position_invariant;
+
+# cube map reflection with a normal map
+# attrib[9], attrib[10]	tangents
+# env[5]	eye position in model space
+# env[6-8]	rows of the model matrix
+
+ATTRIB	tangentS = vertex.attrib[9];
+ATTRIB	tangentT = vertex.attrib[10];
+PARAM	toWorld[3] = { program.env[6..8] };
+TEMP	eye;
+
+MOV		result.texcoord[0], vertex.texcoord[0];
+MOV		result.color, vertex.color;
+
+SUB		eye, program.env[5], vertex.position;
+DP3		result.texcoord[1].x, toWorld[0], eye;
+DP3		result.texcoord[1].y, toWorld[1], eye;
+DP3		result.texcoord[1].z, toWorld[2], eye;
+
+# tangent to world rows
+DP3		result.texcoord[2].x, toWorld[0], tangentS;
+DP3		result.texcoord[2].y, toWorld[0], tangentT;
+DP3		result.texcoord[2].z, toWorld[0], vertex.normal;
+DP3		result.texcoord[3].x, toWorld[1], tangentS;
+DP3		result.texcoord[3].y, toWorld[1], tangentT;
+DP3		result.texcoord[3].z, toWorld[1], vertex.normal;
+DP3		result.texcoord[4].x, toWorld[2], tangentS;
+DP3		result.texcoord[4].y, toWorld[2], tangentT;
+DP3		result.texcoord[4].z, toWorld[2], vertex.normal;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+# texture[0]	environment cube map
+# texture[1]	normal map, x in the alpha channel
+
+TEMP	bump, normal, eye, reflected;
+
+TEX		bump, fragment.texcoord[0], texture[1], 2D;
+MAD		bump.xyz, bump.agbr, 2.0, -1.0;
+
+DP3		normal.x, fragment.texcoord[2], bump;
+DP3		normal.y, fragment.texcoord[3], bump;
+DP3		normal.z, fragment.texcoord[4], bump;
+DP3		normal.w, normal, normal;
+RSQ		normal.w, normal.w;
+MUL		normal.xyz, normal, normal.w;
+
+MOV		eye, fragment.texcoord[1];
+DP3		reflected.w, normal, eye;
+ADD		reflected.w, reflected.w, reflected.w;
+MAD		reflected.xyz, reflected.w, normal, -eye;
+
+TEX		reflected, reflected, texture[0], CUBE;
+MOV		result.color.xyz, reflected;
+
+END

@@ -1,0 +1,60 @@
+!!ARBvp1.0 OPTION ARB_position_invariant ;
+
+# sfx/stroggForceField
+#
+# local[0]  x = time
+# local[1]  xy = noise scale on the freshness mask
+#
+# vertex color lowers the density, alpha fades
+
+TEMP	R1;
+
+MOV		result.texcoord[0], vertex.texcoord[0];
+MUL		result.texcoord[1].xy, vertex.texcoord[0], 0.5;
+MOV		result.texcoord[1].z, program.local[0].x;
+MOV		result.texcoord[2], program.local[1];
+
+SUB		R1, 1, vertex.color;
+ADD		result.color, R1, R1;
+MOV		result.color.w, vertex.color.w;
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+# texture[0]  bands map, texture[1]  freshness mask ( signed ), texture[2]  color gradient
+# retail uses 3D Perlin noise, this uses a few waves
+
+TEMP	p, n, s, bands, st, col;
+
+# noise
+MOV		p, fragment.texcoord[1];
+DP3		s.x, p, { 7.0, 3.0, 5.0, 0 };
+DP3		s.y, p, { -4.0, 9.0, 3.0, 0 };
+DP3		s.z, p, { 11.0, -6.0, -4.0, 0 };
+SIN		n.x, s.x;
+SIN		n.y, s.y;
+SIN		n.z, s.z;
+DP3		n.w, n, { 0.2, 0.2, 0.1, 0 };
+ADD		n.w, n.w, 0.5;
+
+# bands
+MOV		st, 0;
+MOV		st.x, n.w;
+TEX		bands, st, texture[0], 2D;
+
+# freshness
+MAD		st.xy, fragment.texcoord[2], n.w, fragment.texcoord[0];
+TEX		col, st, texture[1], 2D;
+MAD		bands.x, col.x, 2.0, bands.x;
+SUB		bands.x, bands.x, 1.0;
+SUB		bands.x, bands.x, fragment.color.x;
+
+# density to color
+MOV		st, 0;
+MOV		st.x, bands.x;
+TEX		col, st, texture[2], 2D;
+MUL		result.color, col, fragment.color.w;
+
+END

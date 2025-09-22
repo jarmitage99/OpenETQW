@@ -1,0 +1,17 @@
+!!ARBvp1.0
+OPTION ARB_position_invariant;
+
+# heat haze, local[0] scrolls the normal map
+
+ADD		result.texcoord[1], vertex.texcoord[0], program.local[0];
+#include "heathaze_vertex.inc"
+
+END
+
+!!ARBfp1.0
+OPTION ARB_precision_hint_fastest;
+
+PARAM	haze = { 1, 1, 1, 1 };
+#include "heathaze_fragment.inc"
+
+END

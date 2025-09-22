@@ -1,0 +1,21 @@
+!!ARBfp1.0
+# nodhewm3gammahack
+# postprocess/glow
+#   final = view * glareParms.x + blur * glareParms.y
+#   result = lerp( 0.5, lerp( gray, final, saturation ), contrast ) * tint
+# texture[0] the view, texture[1] the blurred glare
+# env[63] x, y scales, env[64] saturation, contrast, env[65] tint
+
+TEMP	c, b, g;
+
+TEX		c, fragment.texcoord[0], texture[0], 2D;
+TEX		b, fragment.texcoord[0], texture[1], 2D;
+MUL		c, c, program.env[63].x;
+MAD		c, b, program.env[63].y, c;
+DP3		g.x, c, { 0.299, 0.587, 0.114, 0 };
+LRP		c.xyz, program.env[64].x, c, g.x;
+LRP		c.xyz, program.env[64].y, c, 0.5;
+MUL		result.color.xyz, c, program.env[65];
+MOV		result.color.w, 1.0;
+
+END

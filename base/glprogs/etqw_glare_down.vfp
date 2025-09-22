@@ -1,0 +1,33 @@
+!!ARBfp1.0
+# nodhewm3gammahack
+# postprocess/downsample_glare, 4x4 box, see tr_etqwpost.cpp
+# lerp( 1, smoothstep( threshold, 1, luminance ), dependency ) * alpha
+# env[60] texel size of the view, env[61] threshold, 1 / ( 1 - threshold ), dependency
+
+TEMP	c, t, s;
+
+# taps at 0 and +2 texels
+TEX		c, fragment.texcoord[0], texture[0], 2D;
+MAD		t, program.env[60], { 2, 0, 0, 0 }, fragment.texcoord[0];
+TEX		t, t, texture[0], 2D;
+ADD		c, c, t;
+MAD		t, program.env[60], { 2, 2, 0, 0 }, fragment.texcoord[0];
+TEX		t, t, texture[0], 2D;
+ADD		c, c, t;
+MAD		t, program.env[60], { 0, 2, 0, 0 }, fragment.texcoord[0];
+TEX		t, t, texture[0], 2D;
+ADD		c, c, t;
+MUL		c, c, 0.25;
+
+DP3		s.x, c, { 0.33, 0.33, 0.33, 0 };
+SUB		s.x, s.x, program.env[61].x;
+MUL_SAT	s.x, s.x, program.env[61].y;
+MUL		s.y, s.x, s.x;
+MAD		s.z, s.x, -2.0, 3.0;
+MUL		s.x, s.y, s.z;
+LRP		s.x, program.env[61].z, s.x, 1.0;
+MUL		s.x, s.x, c.w;
+MUL		result.color.xyz, c, s.x;
+MOV		result.color.w, c.w;
+
+END
