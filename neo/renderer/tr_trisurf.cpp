@@ -1380,6 +1380,14 @@ static void	R_DuplicateMirroredVertexes( srfTriangles_t *tri ) {
 	Mem_FreeA( tverts, tvertsOnStack );
 }
 
+static void R_DeriveBitangents( srfTriangles_t *tri ) {
+	for ( int i = 0; i < tri->numVerts; i++ ) {
+		idDrawVert &vert = tri->verts[i];
+		idVec3 bitangent = vert.normal.Cross( vert.tangents[0] );
+		vert.tangents[1] = bitangent * vert.tangents[1] < 0.0f ? -bitangent : bitangent;
+	}
+}
+
 /*
 =================
 R_DeriveTangentsWithoutNormals
@@ -1478,6 +1486,8 @@ void R_DeriveTangentsWithoutNormals( srfTriangles_t *tri ) {
 			vert->tangents[j].Normalize();
 		}
 	}
+
+	R_DeriveBitangents( tri );
 
 	tri->tangentsCalculated = true;
 
@@ -1823,12 +1833,12 @@ void R_DeriveTangents( srfTriangles_t *tri, bool allocFacePlanes ) {
 
 	// add the normal of a duplicated vertex to the normal of the first vertex with the same XYZ
 	for ( i = 0; i < tri->numDupVerts; i++ ) {
-		verts[dupVerts[i*2+0]].normal += verts[dupVerts[i*2+1]].normal;
+		verts[dupVerts[i*2+1]].normal += verts[dupVerts[i*2+0]].normal;
 	}
 
 	// copy vertex normals to duplicated vertices
 	for ( i = 0; i < tri->numDupVerts; i++ ) {
-		verts[dupVerts[i*2+1]].normal = verts[dupVerts[i*2+0]].normal;
+		verts[dupVerts[i*2+0]].normal = verts[dupVerts[i*2+1]].normal;
 	}
 
 #endif
@@ -1876,6 +1886,8 @@ void R_DeriveTangents( srfTriangles_t *tri, bool allocFacePlanes ) {
 	}
 
 #endif
+
+	R_DeriveBitangents( tri );
 
 	tri->tangentsCalculated = true;
 	tri->facePlanesCalculated = true;

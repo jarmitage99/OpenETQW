@@ -43,6 +43,13 @@ idRenderEntityLocal::idRenderEntityLocal() {
 	cachedDynamicModel		= NULL;
 	referenceBounds			= bounds_zero;
 	viewCount				= 0;
+	connectedArea			= -1;
+	ambientArea				= -2;
+	etqwInside				= false;
+	mocOccludedFrames		= 0;
+	mocTestedFrame			= -10;
+	sunBatchIndex			= -1;
+	sunShadowStamp			= 0;
 	viewEntity				= NULL;
 	visibleCount			= 0;
 	decals					= NULL;
@@ -77,6 +84,8 @@ void idRenderEntityLocal::RemoveDecals() {
 //======================================================================
 
 idRenderLightLocal::idRenderLightLocal() {
+	mocOccludedFrames = 0;
+	mocTestedFrame = -10;
 	memset( &parms, 0, sizeof( parms ) );
 	memset( modelMatrix, 0, sizeof( modelMatrix ) );
 	memset( shadowFrustums, 0, sizeof( shadowFrustums ) );

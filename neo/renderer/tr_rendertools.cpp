@@ -132,13 +132,7 @@ void RB_SimpleSurfaceSetup( const drawSurf_t *drawSurf ) {
 	}
 
 	// change the scissor if needed
-	if ( r_useScissor.GetBool() && !backEnd.currentScissor.Equals( drawSurf->scissorRect ) ) {
-		backEnd.currentScissor = drawSurf->scissorRect;
-		qglScissor( backEnd.viewDef->viewport.x1 + backEnd.currentScissor.x1,
-			backEnd.viewDef->viewport.y1 + backEnd.currentScissor.y1,
-			backEnd.currentScissor.x2 + 1 - backEnd.currentScissor.x1,
-			backEnd.currentScissor.y2 + 1 - backEnd.currentScissor.y1 );
-	}
+	RB_SetScissor( drawSurf->scissorRect, false );
 }
 
 /*
@@ -890,6 +884,20 @@ Debugging tool
 */
 static void RB_ShowViewEntitys( viewEntity_t *vModels ) {
 	if ( !r_showViewEntitys.GetBool() ) {
+		return;
+	}
+	if ( r_showViewEntitys.GetInteger() == 3 ) {
+		for ( ; vModels ; vModels = vModels->next ) {
+			const idRenderModel *m = vModels->entityDef ? vModels->entityDef->parms.hModel : NULL;
+			int tris = 0;
+			if ( m ) {
+				for ( int i = 0; i < m->NumSurfaces(); i++ ) {
+					const srfTriangles_t *tri = m->Surface( i )->geometry;
+					tris += tri ? tri->numIndexes / 3 : 0;
+				}
+			}
+			common->Printf( "VIEWENT %s %d %d\n", m ? m->Name() : "-", m ? m->NumSurfaces() : 0, tris );
+		}
 		return;
 	}
 	if ( r_showViewEntitys.GetInteger() == 2 ) {

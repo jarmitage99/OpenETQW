@@ -31,6 +31,8 @@ If you have questions concerning this license or the applicable additional terms
 
 class idScreenRect; // yay for include recursion
 
+#include <functional>
+
 #include "renderer/Image.h"
 #include "renderer/Interaction.h"
 #include "renderer/MegaTexture.h"
@@ -228,6 +230,8 @@ public:
 	shadowFrustum_t			shadowFrustums[6];
 
 	int						viewCount;				// if == tr.viewCount, the light is on the viewDef->viewLights list
+	int						mocOccludedFrames;
+	int						mocTestedFrame;
 	struct viewLight_s *	viewLight;
 
 	areaReference_t *		references;				// each area the light is present in will have a lightRef
@@ -273,6 +277,13 @@ public:
 
 	// a viewEntity_t is created whenever a idRenderEntityLocal is considered for inclusion
 	// in a given view, even if it turns out to not be visible
+	int						connectedArea;
+	int						ambientArea;
+	bool					etqwInside;
+	int						mocOccludedFrames;
+	int						mocTestedFrame;
+	int						sunBatchIndex;
+	int						sunShadowStamp;
 	int						viewCount;				// if tr.viewCount == viewCount, viewEntity is valid,
 													// but the entity may still be off screen
 	struct viewEntity_s *	viewEntity;				// in frame temporary memory
@@ -336,6 +347,8 @@ typedef struct viewLight_s {
 	const struct drawSurf_s	*localShadows;				// don't shadow local Surfaces
 	const struct drawSurf_s	*globalInteractions;		// get shadows from everything
 	const struct drawSurf_s	*translucentInteractions;	// get shadows from everything
+	float					etqwFade;
+	bool					noSpecular;
 } viewLight_t;
 
 
@@ -363,12 +376,28 @@ typedef struct viewEntity_s {
 
 	float				modelMatrix[16];		// local coords to global coords
 	float				modelViewMatrix[16];	// local coords to eye coords
+
+	int					etqwDither;
+
+	int					ambientCube;
+
+	bool				etqwInside;
+	bool				etqwSunCaster;
+	int					xrayIndex;
 } viewEntity_t;
 
 
 const int	MAX_CLIP_PLANES	= 1;				// we may expand this to six for some subview issues
 
 // viewDefs are allocated on the frame temporary stack memory
+typedef struct {
+	float				sunColor[4];
+	float				imposterParms[4];
+	float				terrainClouds[4];
+	float				sunCloudRows[2][4];
+	idImage *			sunCloudImage;
+} etqwViewParms_t;
+
 typedef struct viewDef_s {
 	// specified in the call to DrawScene()
 	renderView_t		renderView;
@@ -432,6 +461,13 @@ typedef struct viewDef_s {
 	// crossing a closed door.  This is used to avoid drawing interactions
 	// when the light is behind a closed door.
 
+
+	etqwViewParms_t		etqwParms;
+
+	struct etqwSunShadow_t *etqwSunShadow;
+	struct etqwStuffView_s *etqwStuff;
+	struct etqwMegaView_s *etqwMega;
+	idImage *			etqwMegaBase;
 } viewDef_t;
 
 
@@ -460,6 +496,9 @@ typedef struct {
 	idVec4				bumpMatrix[2];
 	idVec4				diffuseMatrix[2];
 	idVec4				specularMatrix[2];
+
+	const shaderStage_t *detailStage;
+	idVec4				detailMult;
 } drawInteraction_t;
 
 
@@ -494,6 +533,10 @@ typedef struct {
 
 typedef struct {
 	renderCommand_t		commandId, *next;
+} swapBuffersCommand_t;
+
+typedef struct {
+	renderCommand_t		commandId, *next;
 	viewDef_t	*viewDef;
 } drawSurfsCommand_t;
 
@@ -523,6 +566,22 @@ typedef struct frameMemoryBlock_s {
 	byte	base[4];	// dynamically allocated as [size]
 } frameMemoryBlock_t;
 
+typedef struct {
+	bool					atmosphereFog;
+	idVec3					atmosphereFogColor;
+	float					atmosphereFogDistHalf;
+	float					atmosphereFogHeightHalf;
+	float					atmosphereFogHeightOffset;
+	bool					atmospherePostValid;
+	idRenderSystem::etqwAtmospherePost_t	atmospherePost;
+	bool					sunValid;
+	idVec3					sunDirection;
+	idVec3					sunColor;
+	float					sunAmbientScale;
+	float					ambientCubeBrightness;
+	bool					ambientCubeDirectional;
+} etqwAtmosphereState_t;
+
 // all of the information needed by the back end must be
 // contained in a frameData_t.  This entire structure is
 // duplicated so the front and back end can run in parallel
@@ -544,9 +603,36 @@ typedef struct {
 	// commands can be inserted at the front if needed, as for required
 	// dynamically generated textures
 	emptyCommand_t	*cmdHead, *cmdTail;		// may be of other command type based on commandId
+
+	idList< std::function<void()> > *glWork;
+
+	etqwAtmosphereState_t	atmosphere;
 } frameData_t;
 
 extern	frameData_t	*frameData;
+extern	frameData_t	*smpFrameData[2];
+extern	int			smpFrame;
+
+bool				R_ThreadOwnsGLContext( void );
+void				R_SetThreadOwnsGLContext( bool owns );
+void				R_RunOnGLThread( const std::function<void()> &work );
+void				RB_RunFrameGLWork( frameData_t *frame );
+void				R_SMP_Init( void );
+void				R_SMP_Shutdown( void );
+void				R_SMP_WaitIdle( void );
+void				R_SMP_TakeContext( void );
+extern double		r_statWaitMsec, r_statFrontMsec, r_statViews;
+void				R_StatAddBackMsec( double msec );
+double				R_StatBackMsec( void );
+void				R_SMP_ExecuteFrame( void );
+void				R_SMP_BeginSync( void );
+void				R_SMP_SyncThisFrame( void );
+void				R_SMP_EndSync( void );
+class idScopedRenderSync {
+public:
+					idScopedRenderSync() { R_SMP_BeginSync(); }
+					~idScopedRenderSync() { R_SMP_EndSync(); }
+};
 
 //=======================================================================
 
@@ -602,7 +688,7 @@ typedef struct {
 	textureType_t	textureType;
 } tmu_t;
 
-const int MAX_MULTITEXTURE_UNITS =	8;
+const int MAX_MULTITEXTURE_UNITS =	16;
 typedef struct {
 	tmu_t		tmu[MAX_MULTITEXTURE_UNITS];
 	int			currenttmu;
@@ -666,6 +752,12 @@ typedef struct {
 	glstate_t			glState;
 
 	int					c_copyFrameBuffer;
+
+	int					etqwDither;
+	const viewEntity_t *drawSpace;
+	bool				etqwNoDither;
+	etqwAtmosphereState_t	atmo;
+	bool				etqwSmokeLowRes;
 } backEndState_t;
 
 
@@ -706,6 +798,12 @@ public:
 	virtual bool			RegisterFont( const char *fontName, fontInfoEx_t &font );
 	virtual void			SetColor( const idVec4 &rgba );
 	virtual void			SetColor4( float r, float g, float b, float a );
+	virtual void			SetGuiShaderParm( int index, float value );
+	virtual int				GetNumVideoModes( void ) const;
+	virtual bool			GetVideoMode( int mode, int &width, int &height ) const;
+	virtual int				GetMaxMultiSamples( void ) const;
+	virtual void			SetGuiColorParms( bool fromColor );
+	virtual void			SetGuiMaskRect( float x, float y, float w, float h );
 	virtual void			DrawStretchPic ( const idDrawVert *verts, const glIndex_t *indexes, int vertCount, int indexCount, const idMaterial *material,
 											bool clip = true, float x = 0.0f, float y = 0.0f, float w = 640.0f, float h = 0.0f );
 	virtual void			DrawStretchPic ( float x, float y, float w, float h, float s1, float t1, float s2, float t2, const idMaterial *material );
@@ -713,6 +811,7 @@ public:
 	virtual void			DrawStretchTri ( idVec2 p1, idVec2 p2, idVec2 p3, idVec2 t1, idVec2 t2, idVec2 t3, const idMaterial *material );
 	virtual void			GlobalToNormalizedDeviceCoordinates( const idVec3 &global, idVec3 &ndc );
 	virtual void			GetGLSettings( int& width, int& height );
+	virtual bool			GetMaterialImageSourceSize( const idMaterial *material, int &width, int &height );
 	virtual void			PrintMemInfo( MemInfo_t *mi );
 
 	virtual void			DrawSmallChar( int x, int y, int ch, const idMaterial *material );
@@ -724,11 +823,22 @@ public:
 	virtual void			BeginFrame( int windowWidth, int windowHeight );
 	virtual void			EndFrame( int *frontEndMsec, int *backEndMsec );
 	virtual void			TakeScreenshot( int width, int height, const char *fileName, int downSample, renderView_t *ref );
+	virtual float			SetAmbientCubeLights( int numLights, const idVec3 *directions, const idVec3 *colors, const idVec3 &ambientColor );
+	virtual void			SetAmbientCubeBrightness( float brightness );
+	virtual int				RegisterAmbientCube( const char *name, int numLights, const idVec3 *directions, const idVec3 *colors, float brightness, const idVec3 &ambientColor, const idVec3 &minSpecAmbientColor, const idVec3 &highLightColor, const char *envMap );
+	virtual void			SetSunLight( bool enable, const idVec3 &dirToSun, const idVec3 &color, float ambientScale, bool shadows );
+	virtual void			SetViewSkin( const idDeclSkin *skin );
+	virtual void			SetAtmosphereFog( bool enable, const idVec3 &color, float distHalf, float heightHalf, float heightOffset );
+	virtual void			SetAtmospherePost( const etqwAtmospherePost_t *post );
+	virtual idImage *		EtqwSkyGradient( const char *name );
+	virtual idImage *		EtqwEnvironmentCube( const char *name );
 	virtual void			CropRenderSize( int width, int height, bool makePowerOfTwo = false, bool forceDimensions = false );
 	virtual void			CaptureRenderToImage( const char *imageName );
 	virtual void			CaptureRenderToFile( const char *fileName, bool fixAlpha );
 	virtual void			UnCrop();
 	virtual bool			UploadImage( const char *imageName, const byte *data, int width, int height );
+	virtual bool			UploadImageFile( const char *imageName, const char *fileName );
+	virtual bool			UpdateImage( const char *imageName, const byte *data, int width, int height );
 
 public:
 	// internal functions
@@ -764,6 +874,24 @@ public:
 														// to be done post-process
 
 	idVec4					ambientLightVector;	// used for "ambient bump mapping"
+	bool					atmosphereFog;
+	idVec3					atmosphereFogColor;
+	float					atmosphereFogDistHalf;
+	float					atmosphereFogHeightHalf;
+	float					atmosphereFogHeightOffset;
+	idList<idVec3>			ambientCubeDirs;
+	idVec3					ambientCubeFill;
+	bool					atmospherePostValid;
+	etqwAtmospherePost_t	atmospherePost;
+	bool					sunValid;
+	const idDeclSkin *		viewSkin;
+	bool					sunShadows;
+	idVec3					sunDirection;
+	idVec3					sunColor;
+	float					sunAmbientScale;
+	idList<idVec3>			ambientCubeColors;
+	float					ambientCubeScale;
+	float					ambientCubeBrightness;
 
 	float					sortOffset;				// for determinist sorting of equal sort materials
 
@@ -861,7 +989,11 @@ extern idCVar r_useLightCulling;		// 0 = none, 1 = box, 2 = exact clip of polyhe
 extern idCVar r_useLightScissors;		// 1 = use custom scissor rectangle for each light
 extern idCVar r_useClippedLightScissors;// 0 = full screen when near clipped, 1 = exact when near clipped, 2 = exact always
 extern idCVar r_useEntityCulling;		// 0 = none, 1 = box
-extern idCVar r_useEntityScissors;		// 1 = use custom scissor rectangle for each entity
+extern idCVar r_useEntityScissors;
+extern idCVar r_useMaxVisDist;
+extern idCVar r_useAtmosphereFog;
+extern idCVar r_atmosphereFogSkyDistance;
+extern idCVar r_maxVisDistScale;
 extern idCVar r_useInteractionCulling;	// 1 = cull interactions
 extern idCVar r_useInteractionScissors;	// 1 = use a custom scissor rectangle for each interaction
 extern idCVar r_useFrustumFarDistance;	// if != 0 force the view frustum far distance to this distance
@@ -966,7 +1098,6 @@ extern idCVar r_testGamma;				// draw a grid pattern to test gamma levels
 extern idCVar r_testStepGamma;			// draw a grid pattern to test gamma levels
 extern idCVar r_testGammaBias;			// draw a grid pattern to test gamma levels
 
-extern idCVar r_testARBProgram;			// experiment with vertex/fragment programs
 
 extern idCVar r_singleLight;			// suppress all but one light
 extern idCVar r_singleEntity;			// suppress all but one entity
@@ -1055,7 +1186,7 @@ const int GLS_DEFAULT							= GLS_DEPTHFUNC_ALWAYS;
 void R_Init( void );
 void R_InitOpenGL( void );
 
-void R_DoneFreeType( void );
+void R_ShutdownFonts( void );
 
 void R_SetColorMappings( void );
 
@@ -1133,6 +1264,7 @@ bool GLimp_SetSwapInterval( int swapInterval );
 int GLimp_GetSwapInterval();
 bool GLimp_SetWindowResizable( bool enableResizable );
 void GLimp_UpdateWindowSize();
+void GLimp_CheckWindowSize();
 
 glimpParms_t GLimp_GetCurState();
 float GLimp_GetDisplayRefresh();
@@ -1173,6 +1305,7 @@ void R_TransformClipToDevice( const idPlane &clip, const viewDef_t *view, idVec3
 void R_TransposeGLMatrix( const float in[16], float out[16] );
 
 void R_SetViewMatrix( viewDef_t *viewDef );
+void R_SetupProjection( viewDef_t *viewDef );
 
 void myGlMultMatrix( const float *a, const float *b, float *out );
 
@@ -1280,6 +1413,34 @@ const shaderStage_t *RB_SetLightTexture( const idRenderLightLocal *light );
 void RB_DrawView( const void *data );
 
 void RB_DetermineLightScale( void );
+void RB_GPUTime( const char *label );
+void RB_GPUTime_EndFrame( void );
+bool R_ETQW_MapView( const viewDef_t *view );
+bool RB_ETQW_AtmosphereFogActive( void );
+bool RB_DepthOnlyPrepass( void );
+int RB_FillDepthState( void );
+void R_ETQW_SnapshotAtmosphere( etqwAtmosphereState_t &a );
+void RB_SetScissor( const idScreenRect &rect, bool always );
+void RB_SetProgramEnvironment( bool isPostProcess );
+void RB_SetViewScissor( void );
+typedef unsigned long long etqwGLuint64_t;
+typedef struct {
+	bool				framebuffers;
+	void				( APIENTRY *GenFramebuffers )( GLsizei, GLuint * );
+	void				( APIENTRY *DeleteFramebuffers )( GLsizei, const GLuint * );
+	void				( APIENTRY *BindFramebuffer )( GLenum, GLuint );
+	void				( APIENTRY *FramebufferTexture2D )( GLenum, GLenum, GLenum, GLuint, GLint );
+	GLenum				( APIENTRY *CheckFramebufferStatus )( GLenum );
+	void				( APIENTRY *BlendFuncSeparate )( GLenum, GLenum, GLenum, GLenum );
+	bool				timerQueries;
+	void				( APIENTRY *GenQueries )( GLsizei, GLuint * );
+	void				( APIENTRY *QueryCounter )( GLuint, GLenum );
+	void				( APIENTRY *GetQueryObjectiv )( GLuint, GLenum, GLint * );
+	void				( APIENTRY *GetQueryObjectui64v )( GLuint, GLenum, etqwGLuint64_t * );
+} etqwGLExtensions_t;
+extern etqwGLExtensions_t	etqwGL;
+void R_ETQW_CheckExtensions( void );
+void RB_SetModelMatrixRows( int firstEnv, const float modelMatrix[16] );
 void RB_STD_LightScale( void );
 void RB_BeginDrawingView (void);
 
@@ -1299,7 +1460,9 @@ void RB_BindStageTexture( const float *shaderRegisters, const textureStage_t *te
 void RB_FinishStageTexture( const textureStage_t *texture, const drawSurf_t *surf );
 void RB_StencilShadowPass( const drawSurf_t *drawSurfs );
 void RB_STD_DrawView( void );
-void RB_STD_FogAllLights( void );
+void RB_ETQW_SetSunParms( void );
+enum { FOG_ALL, FOG_REFRACTABLE, FOG_OTHERS };
+void RB_STD_FogAllLights( int which );
 void RB_BakeTextureMatrixIntoTexgen( idPlane lightProject[3], const float textureMatrix[16] );
 
 /*
@@ -1321,18 +1484,37 @@ typedef enum {
 	VPROG_ENVIRONMENT,
 	VPROG_BUMPY_ENVIRONMENT,
 	VPROG_STENCIL_SHADOW,
-	VPROG_TEST,
 	FPROG_INTERACTION,
 	FPROG_ENVIRONMENT,
 	FPROG_BUMPY_ENVIRONMENT,
-	FPROG_TEST,
-	VPROG_AMBIENT,
-	FPROG_AMBIENT,
 	VPROG_GLASSWARP,
 	FPROG_GLASSWARP,
 	// SteveL #3878: soft particles
 	VPROG_SOFT_PARTICLE,
 	FPROG_SOFT_PARTICLE,
+	VPROG_ETQW_FOG,
+	FPROG_ETQW_FOG,
+	VPROG_ETQW_AMBIENT,
+	FPROG_ETQW_AMBIENT,
+	VPROG_ETQW_SUN,
+	FPROG_ETQW_SUN,
+	VPROG_ETQW_STUFF,
+	FPROG_ETQW_STUFF,
+	FPROG_ETQW_GLARE_DOWN,
+	FPROG_ETQW_GLARE_BLUR,
+	FPROG_ETQW_GLARE_COMP,
+	VPROG_ETQW_LITSMOKE_LOWRES,
+	FPROG_ETQW_LITSMOKE_LOWRES,
+	VPROG_ETQW_DEPTHDOWN,
+	FPROG_ETQW_DEPTHDOWN,
+	VPROG_ETQW_SMOKE_COMP,
+	FPROG_ETQW_SMOKE_COMP,
+	VPROG_ETQW_SUN_DETAIL,
+	FPROG_ETQW_SUN_DETAIL,
+	VPROG_ETQW_AMBIENT_DETAIL,
+	FPROG_ETQW_AMBIENT_DETAIL,
+	VPROG_INTERACTION_DETAIL,
+	FPROG_INTERACTION_DETAIL,
 	//
 	PROG_USER
 } program_t;
@@ -1397,6 +1579,45 @@ typedef enum {
 	//     Particles with additive blend need their RGB channels modifying to blend them out
 	//     Particles with an alpha blend need their alpha channel modifying.
 	PP_PARTICLE_COLCHAN_MASK = 24,
+	PP_ETQW_FOG_COLOR = 25,
+	PP_ETQW_FOG_PARMS = 26,
+	PP_ETQW_FOG_EYE = 27,
+	PP_ETQW_MODEL_ROW0 = 28,
+	PP_ETQW_MODEL_ROW1 = 29,
+	PP_ETQW_MODEL_ROW2 = 30,
+	PP_ETQW_MEGA_REGION0 = 31,
+	PP_ETQW_MEGA_DETAIL = 37,
+	PP_ETQW_SUN_DIR = 38,
+	PP_ETQW_SUN_COLOR = 39,
+	PP_ETQW_SUN_PARMS = 40,
+	PP_ETQW_SUN_SHADOW_AXES = 41,
+	PP_ETQW_SUN_SHADOW_CASCADES = 44,
+	PP_ETQW_SUN_SHADOW_BLEND_SCALE = 52,
+	PP_ETQW_SUN_SHADOW_BLEND_BIAS = 53,
+	PP_ETQW_SUN_VIEW_FORWARD = 54,
+	PP_ETQW_SUN_SHADOW_SAMPLES = 55,
+	PP_ETQW_SUN_SHADOW_PARMS = 57,
+	PP_ETQW_SUN_FOLIAGE = 58,
+	PP_ETQW_GLARE_BASES = 59,
+	PP_ETQW_POST_TEXEL = 60,
+	PP_ETQW_POST_GLARE = 61,
+	PP_ETQW_POST_BLUR = 62,
+	PP_ETQW_POST_SCALES = 63,
+	PP_ETQW_POST_COLOR = 64,
+	PP_ETQW_POST_TINT = 65,
+	PP_ETQW_SUN_AMBIENT = 66,
+	PP_ETQW_SUN_SHADOWCOLOR = 67,
+	PP_ETQW_SUN_CLOUD_S = 68,
+	PP_ETQW_SUN_CLOUD_T = 69,
+	PP_ETQW_FOG_LINEAR = 70,
+	PP_ETQW_TERRAIN_INSIDE = 71,
+	PP_ETQW_TERRAIN_CLOUDS = 72,
+	PP_ETQW_SMOKE_LOW = 73,
+	PP_ETQW_SMOKE_HIGH = 74,
+	PP_ETQW_FOG_DEPTHS = 75,
+	PP_ETQW_LIGHT_PROJECT0 = 76,
+	PP_ETQW_DETAIL_MULT = 80,
+	PP_ETQW_DEPTH_LINEAR = 81,
 } programParameter_t;
 
 
@@ -1480,7 +1701,9 @@ TRISURF
 ============================================================
 */
 
+#ifndef ID_NO_TRI_DATA_ALLOCATOR
 #define USE_TRI_DATA_ALLOCATOR
+#endif
 
 void				R_InitTriSurfData( void );
 void				R_ShutdownTriSurfData( void );
@@ -1695,5 +1918,80 @@ idScreenRect R_CalcIntersectionScissor( const idRenderLightLocal * lightDef,
 										const viewDef_t * viewDef );
 
 //=============================================
+
+struct etqwSunShadow_t;
+const idMaterial *R_ETQW_SunLightShader( void );
+bool R_ETQW_UnifiedSunActive( void );
+extern idCVar r_sunShadowBackFaces;
+extern idCVar r_etqwImposterFade;
+extern idCVar r_etqwDetailMaps;
+extern idCVar r_etqwSoftSmoke;
+extern idCVar r_etqwImposterDebug;
+extern idCVar r_showHitches;
+extern double r_smpWaitMsec;
+void R_ETQW_FilterViewLights( void );
+void R_ETQW_SetupSunShadows( void );
+void RB_ETQW_DrawSunShadowMaps( void );
+void RB_ETQW_BindSunShadowAtlas( void );
+void R_ETQW_SunShadowShutdown( void );
+void R_ETQW_PostShutdown( void );
+
+typedef struct etqwMegaView_s {
+	idImage *			image[3];
+	float				region[3][4];
+	float				scale[3][4];
+	idImage *			detailImage;
+	idImage *			detailMaskImage;
+	float				detailParms[4];
+	float				detailStrength[4];
+} etqwMegaView_t;
+
+int R_ETQW_DistanceDither( const idRenderEntityLocal *def, const viewDef_t *view, bool *culled );
+void RB_ETQW_SetDither( int dither );
+void R_ETQW_InitDitherImage( void );
+extern idImage *etqwDitherImage;
+extern idImage *etqwDiffusionImage;
+
+void R_MOC_CullView( void );
+bool R_MOC_TestBounds( const idBounds &bounds );
+bool R_MOC_TestViewDepth( float depth );
+void R_ETQW_AddStuff( void );
+void RB_ETQW_DrawStuff( void );
+void R_ETQW_FreeStuff( class idRenderWorldLocal *world );
+void R_ETQW_PurgeStuffBuffers( void );
+int R_ETQW_AreaOfEntity( idRenderEntityLocal *def );
+bool R_ETQW_EntityOutside( idRenderEntityLocal *def );
+bool R_ETQW_EntitySplitsLight( const idRenderEntityLocal *def );
+int R_ETQW_AmbientCubeOfEntity( idRenderEntityLocal *def );
+void R_ETQW_ClearAmbientCubes( void );
+void R_ETQW_BakeAmbientCube( idImage *image, const idList<idVec3> &dirs, const idList<idVec3> &colors, const idVec3 &fill, float normScale );
+void RB_ETQW_BindAmbientCube( int cube );
+void RB_ETQW_EnsureDepthCopy( void );
+void RB_ETQW_BindEnvironmentCube( int cube );
+void RB_ETQW_SunShadowsForSpace( const viewEntity_t *space );
+void RB_ETQW_SunShadowsOff( void );
+void RB_ETQW_PostProcess( void );
+void R_ETQW_SetupViewParms( viewDef_t *view );
+void RB_ETQW_SetSunProjection( void );
+void RB_ETQW_BindSunProjection( void );
+void RB_ETQW_ClearGlareMask( void );
+void R_ETQW_SunShadowWorldFreed( const idRenderWorldLocal *world );
+void R_ETQW_SunShadowEntityChanged( idRenderEntityLocal *def, const renderEntity_t *newParms );
+void RB_ETQW_ResetAmbientCube( void );
+void RB_ETQW_SetSunParmsAmbient( float ambientScale );
+void R_MOC_Shutdown( void );
+void R_MOC_FreeOccluders( void );
+
+void R_EtqwMegaClip_FrontEnd( viewDef_t *view, idImage *baseImage );
+void R_EtqwMegaClip_Preload( idImage *baseImage );
+void RB_ETQW_BindTerrain( const drawSurf_t *surf, idImage *baseImage );
+bool RB_ETQW_SmokeLowResActive( void );
+void RB_ETQW_DrawSmoke( drawSurf_t **drawSurfs, int numDrawSurfs );
+void RB_ETQW_SetSmokeGradient( int cube );
+void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf );
+void RB_ETQW_DepthCopied( void );
+void R_ETQW_SmokeShutdown( void );
+void RB_ETQW_UnbindTerrain( void );
+void R_EtqwMegaClip_Clear( void );
 
 #endif /* !__TR_LOCAL_H__ */

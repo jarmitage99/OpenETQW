@@ -235,6 +235,9 @@ type *idBlockAlloc<type,blockSize>::Alloc( void ) {
 
 template<class type, int blockSize>
 void idBlockAlloc<type,blockSize>::Free( type *t ) {
+	if ( t == NULL ) {
+		return;
+	}
 	element_t *element = (element_t *)t;
 	element->next = free;
 	free = element;
@@ -328,7 +331,7 @@ type *idDynamicAlloc<type, baseBlockSize, minBlockSize>::Alloc( const int num ) 
 	}
 	numUsedBlocks++;
 	usedBlockMemory += num * sizeof( type );
-	return Mem_Alloc16( num * sizeof( type ) );
+	return (type *) Mem_Alloc16( num * sizeof( type ) );
 }
 
 template<class type, int baseBlockSize, int minBlockSize>

@@ -36,6 +36,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderer/VertexCache.h"
 #include "renderer/RenderWorld_local.h"
 
+#include "idlib/containers/HashTable.h"
 #include "renderer/tr_local.h"
 
 idRenderSystemLocal	tr;
@@ -127,6 +128,22 @@ static void R_PerformanceCounters( void ) {
 
 
 
+void R_ETQW_SnapshotAtmosphere( etqwAtmosphereState_t &a ) {
+	a.atmosphereFog = tr.atmosphereFog;
+	a.atmosphereFogColor = tr.atmosphereFogColor;
+	a.atmosphereFogDistHalf = tr.atmosphereFogDistHalf;
+	a.atmosphereFogHeightHalf = tr.atmosphereFogHeightHalf;
+	a.atmosphereFogHeightOffset = tr.atmosphereFogHeightOffset;
+	a.atmospherePostValid = tr.atmospherePostValid;
+	a.atmospherePost = tr.atmospherePost;
+	a.sunValid = tr.sunValid;
+	a.sunDirection = tr.sunDirection;
+	a.sunColor = tr.sunColor;
+	a.sunAmbientScale = tr.sunAmbientScale;
+	a.ambientCubeBrightness = tr.ambientCubeBrightness;
+	a.ambientCubeDirectional = tr.ambientCubeDirs.Num() != 0;
+}
+
 /*
 ====================
 R_IssueRenderCommands
@@ -135,6 +152,12 @@ Called by R_EndFrame each frame
 ====================
 */
 static void R_IssueRenderCommands( void ) {
+	R_SMP_TakeContext();
+	vertexCache.EndFrontEnd();
+	R_ETQW_SnapshotAtmosphere( frameData->atmosphere );
+	backEnd.atmo = frameData->atmosphere;
+	RB_RunFrameGLWork( frameData );
+
 	if ( frameData->cmdHead->commandId == RC_NOP
 		&& !frameData->cmdHead->next ) {
 		// nothing to issue
@@ -237,6 +260,12 @@ R_CheckCvars
 See if some cvars that we watch have changed
 =============
 */
+static bool R_CvarsModified( void ) {
+	return idImageManager::image_filter.IsModified() || idImageManager::image_anisotropy.IsModified() || idImageManager::image_lodbias.IsModified() ||
+		r_gamma.IsModified() || r_brightness.IsModified() || r_gammaInShader.IsModified() ||
+		r_swapInterval.IsModified() || r_windowResizable.IsModified();
+}
+
 static void R_CheckCvars( void ) {
 	globalImages->CheckCvars();
 
@@ -311,6 +340,36 @@ void idRenderSystemLocal::SetColor4( float r, float g, float b, float a ) {
 	guiModel->SetColor( r, g, b, a );
 }
 
+void idRenderSystemLocal::SetGuiShaderParm( int index, float value ) {
+	guiModel->SetShaderParm( index, value );
+}
+
+int R_NumVideoModes( void );
+bool R_GetModeInfo( int *width, int *height, int mode );
+
+int idRenderSystemLocal::GetNumVideoModes( void ) const {
+	return R_NumVideoModes();
+}
+
+bool idRenderSystemLocal::GetVideoMode( int mode, int &width, int &height ) const {
+	if ( mode < 0 ) {
+		return false;
+	}
+	return R_GetModeInfo( &width, &height, mode );
+}
+
+int idRenderSystemLocal::GetMaxMultiSamples( void ) const {
+	return glConfig.maxSamples;
+}
+
+void idRenderSystemLocal::SetGuiColorParms( bool fromColor ) {
+	guiModel->SetColorParms( fromColor );
+}
+
+void idRenderSystemLocal::SetGuiMaskRect( float x, float y, float w, float h ) {
+	guiModel->SetMaskRect( x, y, w, h );
+}
+
 /*
 =============
 DrawStretchPic
@@ -361,6 +420,48 @@ GlobalToNormalizedDeviceCoordinates
 void idRenderSystemLocal::GetGLSettings( int& width, int& height ) {
 	width = glConfig.vidWidth;
 	height = glConfig.vidHeight;
+}
+
+bool idRenderSystemLocal::GetMaterialImageSourceSize( const idMaterial *material, int &width, int &height ) {
+	static idHashTable< idVec2 > sourceSizes;
+	width = 0;
+	height = 0;
+	if ( material == NULL ) {
+		return false;
+	}
+	idImage *image = material->GetEditorImage();
+	if ( image == NULL ) {
+		return false;
+	}
+	idVec2* cached = NULL;
+	if ( !sourceSizes.Get( image->imgName, &cached ) ) {
+		byte *pic = NULL;
+		int w = 0;
+		int h = 0;
+		R_LoadImageProgram( image->imgName, &pic, &w, &h, NULL );
+		if ( pic != NULL ) {
+			R_StaticFree( pic );
+		} else {
+			char ddsName[MAX_IMAGE_NAME];
+			image->ImageProgramStringToCompressedFileName( image->imgName, ddsName );
+			idFile *f = fileSystem->OpenFileRead( ddsName );
+			if ( f != NULL ) {
+				byte header[20];
+				if ( f->Read( header, sizeof( header ) ) == sizeof( header ) && header[0] == 'D' && header[1] == 'D' && header[2] == 'S' && header[3] == ' ' ) {
+					h = header[12] | ( header[13] << 8 ) | ( header[14] << 16 ) | ( header[15] << 24 );
+					w = header[16] | ( header[17] << 8 ) | ( header[18] << 16 ) | ( header[19] << 24 );
+				}
+				fileSystem->CloseFile( f );
+			}
+		}
+		idVec2 size( w, h );
+		sourceSizes.Set( image->imgName, size );
+		sourceSizes.Get( image->imgName, &cached );
+	}
+	idVec2 size = *cached;
+	width = static_cast< int >( size.x );
+	height = static_cast< int >( size.y );
+	return true;
 }
 
 /*
@@ -673,8 +774,6 @@ Returns the number of msec spent in the back end
 =============
 */
 void idRenderSystemLocal::EndFrame( int *frontEndMsec, int *backEndMsec ) {
-	emptyCommand_t *cmd;
-
 	if ( !glConfig.isInitialized ) {
 		return;
 	}
@@ -695,21 +794,28 @@ void idRenderSystemLocal::EndFrame( int *frontEndMsec, int *backEndMsec ) {
 	R_PerformanceCounters();
 
 	// check for dynamic changes that require some initialization
-	R_CheckCvars();
+	if ( R_CvarsModified() ) {
+		R_SMP_TakeContext();
+		R_CheckCvars();
+	}
+	R_RunOnGLThread( []() {
+		GL_CheckErrors();
+	} );
 
-	// check for errors
-	GL_CheckErrors();
+	R_ETQW_SnapshotAtmosphere( frameData->atmosphere );
 
-	// add the swapbuffers command
-	cmd = (emptyCommand_t *)R_GetCommandBuffer( sizeof( *cmd ) );
-	cmd->commandId = RC_SWAP_BUFFERS;
+	swapBuffersCommand_t *swap = (swapBuffersCommand_t *)R_GetCommandBuffer( sizeof( *swap ) );
+	swap->commandId = RC_SWAP_BUFFERS;
+
+	vertexCache.EndFrontEnd();
 
 	// start the back end up again with the new command list
-	R_IssueRenderCommands();
+	if ( !r_skipBackEnd.GetBool() ) {
+		R_SMP_ExecuteFrame();
+	}
 
 	// use the other buffers next frame, because another CPU
 	// may still be rendering into the current buffers
-
 	R_ToggleSmpFrame();
 
 	// we can now release the vertexes used this frame
@@ -924,6 +1030,8 @@ CaptureRenderToFile
 ==============
 */
 void idRenderSystemLocal::CaptureRenderToFile( const char *fileName, bool fixAlpha ) {
+	idScopedRenderSync sync;
+
 	if ( !glConfig.isInitialized ) {
 		return;
 	}
@@ -1005,6 +1113,8 @@ idRenderSystemLocal::UploadImage
 ===============
 */
 bool idRenderSystemLocal::UploadImage( const char *imageName, const byte *data, int width, int height  ) {
+	R_SMP_TakeContext();
+
 	idImage *image = globalImages->GetImage( imageName );
 	if ( !image ) {
 		return false;
@@ -1012,4 +1122,95 @@ bool idRenderSystemLocal::UploadImage( const char *imageName, const byte *data, 
 	image->UploadScratch( data, width, height );
 	image->SetImageFilterAndRepeat();
 	return true;
+}
+
+bool idRenderSystemLocal::UpdateImage( const char *imageName, const byte *data, int width, int height ) {
+	R_SMP_TakeContext();
+
+	idImage *image = globalImages->GetImage( imageName );
+	if ( !image ) {
+		return false;
+	}
+	if ( image->uploadWidth != width || image->uploadHeight != height || image->texnum == idImage::TEXTURE_NOT_LOADED ) {
+		image->GenerateImage( data, width, height, image->filter, false, image->repeat, TD_HIGH_QUALITY );
+		return true;
+	}
+	image->Bind();
+	qglTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, data );
+	return true;
+}
+
+bool idRenderSystemLocal::UploadImageFile( const char *imageName, const char *fileName ) {
+	byte *pic = NULL;
+	int width = 0;
+	int height = 0;
+	R_LoadImageProgram( fileName, &pic, &width, &height, NULL );
+	if ( pic == NULL ) {
+		return false;
+	}
+	bool uploaded = UploadImage( imageName, pic, width, height );
+	R_StaticFree( pic );
+	return uploaded;
+}
+
+float idRenderSystemLocal::SetAmbientCubeLights( int numLights, const idVec3 *directions, const idVec3 *colors, const idVec3 &ambientColor ) {
+	R_SMP_TakeContext();
+
+	ambientCubeDirs.Clear();
+	ambientCubeColors.Clear();
+	ambientCubeFill.Zero();
+	for ( int i = 0; i < numLights; i++ ) {
+		idVec3 dir = directions[i];
+		if ( dir.Normalize() < 0.001f ) {
+			continue;
+		}
+		ambientCubeDirs.Append( dir );
+		ambientCubeColors.Append( colors[i] );
+	}
+
+	ambientCubeScale = 1.0f;
+
+	if ( globalImages->ambientNormalMap ) {
+		globalImages->ambientNormalMap->Reload( false, true );
+	}
+	return 1.0f;
+}
+
+void idRenderSystemLocal::SetAtmospherePost( const etqwAtmospherePost_t *post ) {
+	atmospherePostValid = post != NULL;
+	if ( post ) {
+		atmospherePost = *post;
+	} else {
+		memset( &atmospherePost, 0, sizeof( atmospherePost ) );
+	}
+}
+
+void idRenderSystemLocal::SetViewSkin( const idDeclSkin *skin ) {
+	viewSkin = skin;
+}
+
+void idRenderSystemLocal::SetSunLight( bool enable, const idVec3 &dirToSun, const idVec3 &color, float ambientScale, bool shadows ) {
+	sunValid = enable;
+	sunShadows = shadows;
+	sunDirection = dirToSun;
+	sunDirection.Normalize();
+	sunColor = color;
+	sunAmbientScale = ambientScale;
+}
+
+void idRenderSystemLocal::SetAtmosphereFog( bool enable, const idVec3 &color, float distHalf, float heightHalf, float heightOffset ) {
+	atmosphereFog = enable && distHalf > 0.0f && heightHalf > 0.0f;
+	atmosphereFogColor = color;
+	atmosphereFogDistHalf = distHalf;
+	atmosphereFogHeightHalf = heightHalf;
+	atmosphereFogHeightOffset = heightOffset;
+}
+
+void idRenderSystemLocal::SetAmbientCubeBrightness( float brightness ) {
+	R_SMP_TakeContext();
+	ambientCubeBrightness = brightness;
+	ambientCubeScale = 1.0f;
+	if ( globalImages->ambientNormalMap && ambientCubeDirs.Num() ) {
+		globalImages->ambientNormalMap->Reload( false, true );
+	}
 }

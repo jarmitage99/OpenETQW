@@ -31,7 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 // vertex cache calls should only be made by the front end
 
-const int NUM_VERTEX_FRAMES = 2;
+const int NUM_VERTEX_FRAMES = 3;
 
 typedef enum {
 	TAG_FREE,
@@ -103,6 +103,8 @@ public:
 	// Also prints debugging info when enabled
 	void			EndFrame();
 
+	void			EndFrontEnd();
+
 	// listVertexCache calls this
 	void			List();
 
@@ -129,14 +131,17 @@ private:
 	bool			allocatingTempBuffer;	// force GL_STREAM_DRAW_ARB
 
 	vertCache_t		*tempBuffers[NUM_VERTEX_FRAMES];		// allocated at startup
+	byte			*tempStaging[NUM_VERTEX_FRAMES];
+	bool			tempStaged;
 	bool			tempOverflow;			// had to alloc a temp in static memory
 
 	idBlockAlloc<vertCache_t,1024>	headerAllocator;
 
 	vertCache_t		freeStaticHeaders;		// head of doubly linked list
 	vertCache_t		freeDynamicHeaders;		// head of doubly linked list
-	vertCache_t		dynamicHeaders;			// head of doubly linked list
+	vertCache_t		dynamicHeaders[NUM_VERTEX_FRAMES];
 	vertCache_t		deferredFreeList;		// head of doubly linked list
+	vertCache_t		deferredFreeListOld;
 	vertCache_t		staticHeaders;			// head of doubly linked list in MRU order,
 											// staticHeaders.next is most recently used
 

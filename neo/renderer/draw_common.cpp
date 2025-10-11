@@ -394,6 +394,7 @@ void RB_T_FillDepthBuffer( const drawSurf_t *surf ) {
 		return;
 	}
 
+
 	// get the expressions for conditionals / color / texcoords
 	regs = surf->shaderRegisters;
 
@@ -451,7 +452,7 @@ void RB_T_FillDepthBuffer( const drawSurf_t *surf ) {
 		for ( stage = 0; stage < shader->GetNumStages() ; stage++ ) {
 			pStage = shader->GetStage(stage);
 
-			if ( !pStage->hasAlphaTest ) {
+			if ( !pStage->hasAlphaTest || !pStage->texture.image ) {
 				continue;
 			}
 
@@ -509,13 +510,40 @@ void RB_T_FillDepthBuffer( const drawSurf_t *surf ) {
 
 	// reset blending
 	if ( shader->GetSort() == SS_SUBVIEW ) {
-		GL_State( GLS_DEPTHFUNC_LESS );
+		GL_State( RB_FillDepthState() );
 	}
 
 }
 
+static idCVar r_depthPrepassColor( "r_depthPrepassColor", "0", CVAR_RENDERER | CVAR_BOOL, "1 = the depth fill of the primary views writes black like Doom 3 instead of the view being cleared first" );
+
+bool RB_DepthOnlyPrepass( void ) {
+	return !r_depthPrepassColor.GetBool() && backEnd.viewDef && backEnd.viewDef->viewEntitys && !backEnd.viewDef->isSubview && R_ETQW_MapView( backEnd.viewDef );
+}
+
+int RB_FillDepthState( void ) {
+	return GLS_DEPTHFUNC_LESS | ( RB_DepthOnlyPrepass() ? GLS_COLORMASK | GLS_ALPHAMASK : 0 );
+}
+
 
 void RB_SetProgramEnvironment( bool isPostProcess ); // so RB_STD_FillDepthBuffer() can use it
+
+static void RB_CaptureDepth( void ) {
+	const bool getDepthCapture = r_enableDepthCapture.GetInteger() == 1
+		|| (r_enableDepthCapture.GetInteger() == -1 && r_useSoftParticles.GetBool());
+
+	if ( getDepthCapture && backEnd.viewDef->renderView.viewID >= 0 ) // Suppress for lightgem rendering passes
+	{
+		globalImages->currentDepthImage->CopyDepthbuffer( backEnd.viewDef->viewport.x1,
+														  backEnd.viewDef->viewport.y1,
+														  backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1,
+														  backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1,
+														  true );
+		RB_ETQW_DepthCopied();
+		bool isPostProcess = false;
+		RB_SetProgramEnvironment( isPostProcess );
+	}
+}
 
 /*
 =====================
@@ -547,7 +575,7 @@ void RB_STD_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 	// decal surfaces may enable polygon offset
 	qglPolygonOffset( r_offsetFactor.GetFloat(), r_offsetUnits.GetFloat() );
 
-	GL_State( GLS_DEPTHFUNC_LESS );
+	GL_State( RB_FillDepthState() );
 
 	// Enable stencil test if we are going to be using it for shadows.
 	// If we didn't do this, it would be legal behavior to get z fighting
@@ -558,18 +586,8 @@ void RB_STD_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 	RB_RenderDrawSurfListWithFunction( drawSurfs, numDrawSurfs, RB_T_FillDepthBuffer );
 
 	// Make the early depth pass available to shaders. #3877
-	bool getDepthCapture = r_enableDepthCapture.GetInteger() == 1
-		|| (r_enableDepthCapture.GetInteger() == -1 && r_useSoftParticles.GetBool());
-
-	if ( getDepthCapture && backEnd.viewDef->renderView.viewID >= 0 ) // Suppress for lightgem rendering passes
-	{
-		globalImages->currentDepthImage->CopyDepthbuffer( backEnd.viewDef->viewport.x1,
-														  backEnd.viewDef->viewport.y1,
-														  backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1,
-														  backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1, 
-														  true );
-		bool isPostProcess = false;
-		RB_SetProgramEnvironment( isPostProcess );
+	if ( !RB_ETQW_AtmosphereFogActive() ) {
+		RB_CaptureDepth();
 	}
 
 	if ( backEnd.viewDef->numClipPlanes ) {
@@ -588,6 +606,11 @@ SHADER PASSES
 
 =============================================================================================
 */
+
+static void RB_ETQW_SetDepthLinear( void ) {
+	const float parm[4] = { backEnd.viewDef->projectionMatrix[10] - 1.0f, backEnd.viewDef->projectionMatrix[14], r_etqwSoftSmoke.GetBool() ? 0.0f : 1.0f, 0.0f };
+	qglProgramEnvParameter4fvARB( GL_FRAGMENT_PROGRAM_ARB, PP_ETQW_DEPTH_LINEAR, parm );
+}
 
 /*
 ==================
@@ -691,6 +714,8 @@ void RB_SetProgramEnvironment( bool isPostProcess ) {
 	parm[3] = static_cast<float>(globalImages->currentRenderImage->uploadHeight) / globalImages->currentDepthImage->uploadHeight;
 	qglProgramEnvParameter4fvARB( GL_FRAGMENT_PROGRAM_ARB, PP_CURDEPTH_RECIPR, parm );
 
+	RB_ETQW_SetDepthLinear();
+
 	//
 	// set eye position in global space
 	//
@@ -723,21 +748,425 @@ void RB_SetProgramEnvironmentSpace( void ) {
 
 	// we need the model matrix without it being combined with the view matrix
 	// so we can transform local vectors to global coordinates
-	parm[0] = space->modelMatrix[0];
-	parm[1] = space->modelMatrix[4];
-	parm[2] = space->modelMatrix[8];
-	parm[3] = space->modelMatrix[12];
-	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, 6, parm );
-	parm[0] = space->modelMatrix[1];
-	parm[1] = space->modelMatrix[5];
-	parm[2] = space->modelMatrix[9];
-	parm[3] = space->modelMatrix[13];
-	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, 7, parm );
-	parm[0] = space->modelMatrix[2];
-	parm[1] = space->modelMatrix[6];
-	parm[2] = space->modelMatrix[10];
-	parm[3] = space->modelMatrix[14];
-	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, 8, parm );
+	RB_SetModelMatrixRows( 6, space->modelMatrix );
+}
+
+void RB_SetModelMatrixRows( int firstEnv, const float modelMatrix[16] ) {
+	for ( int i = 0; i < 3; i++ ) {
+		const float row[4] = { modelMatrix[i], modelMatrix[4 + i], modelMatrix[8 + i], modelMatrix[12 + i] };
+		qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, firstEnv + i, row );
+	}
+}
+
+static bool RB_STD_T_RenderProgramStage( const drawSurf_t *surf, const shaderStage_t *pStage, const float *regs, idDrawVert *ac, bool soft_particle, int src_blend ) {
+	const srfTriangles_t *tri = surf->geo;
+	newShaderStage_t *newStage = pStage->newStage;
+	float color[4];
+
+	if ( newStage ) {
+		//--------------------------
+		//
+		// new style stages
+		//
+		//--------------------------
+
+		// completely skip the stage if we don't have the capability
+		if ( tr.backEndRenderer != BE_ARB2 ) {
+			return true;
+		}
+		if ( r_skipNewAmbient.GetBool() ) {
+			return true;
+		}
+		qglColorPointer( 4, GL_UNSIGNED_BYTE, sizeof( idDrawVert ), (void *)&ac->color );
+		qglVertexAttribPointerARB( 9, 3, GL_FLOAT, false, sizeof( idDrawVert ), ac->tangents[0].ToFloatPtr() );
+		qglVertexAttribPointerARB( 10, 3, GL_FLOAT, false, sizeof( idDrawVert ), ac->tangents[1].ToFloatPtr() );
+		qglNormalPointer( GL_FLOAT, sizeof( idDrawVert ), ac->normal.ToFloatPtr() );
+
+		qglEnableClientState( GL_COLOR_ARRAY );
+		qglEnableVertexAttribArrayARB( 9 );
+		qglEnableVertexAttribArrayARB( 10 );
+		qglEnableClientState( GL_NORMAL_ARRAY );
+
+		if ( newStage->etqwLitSmoke ) {
+			RB_ETQW_SetSmokeGradient( surf->space->ambientCube );
+			if ( !backEnd.etqwSmokeLowRes ) {
+				RB_ETQW_EnsureDepthCopy();
+			}
+			GL_SelectTexture( 3 );
+			globalImages->currentDepthImage->Bind();
+		}
+		const bool smokeLowRes = newStage->etqwLitSmoke && backEnd.etqwSmokeLowRes;
+		GL_State( smokeLowRes ? GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_DEPTHMASK : pStage->drawStateBits );
+
+		qglBindProgramARB( GL_VERTEX_PROGRAM_ARB, smokeLowRes ? VPROG_ETQW_LITSMOKE_LOWRES : newStage->vertexProgram );
+		qglEnable( GL_VERTEX_PROGRAM_ARB );
+
+		// megaTextures bind a lot of images and set a lot of parameters
+		if ( newStage->megaTexture ) {
+			newStage->megaTexture->SetMappingForSurface( tri );
+			idVec3	localViewer;
+			R_GlobalPointToLocal( surf->space->modelMatrix, backEnd.viewDef->renderView.vieworg, localViewer );
+			newStage->megaTexture->BindForViewOrigin( localViewer );
+		}
+
+		for ( int i = 0 ; i < newStage->numVertexParms ; i++ ) {
+			float	parm[4];
+			parm[0] = regs[ newStage->vertexParms[i][0] ];
+			parm[1] = regs[ newStage->vertexParms[i][1] ];
+			parm[2] = regs[ newStage->vertexParms[i][2] ];
+			parm[3] = regs[ newStage->vertexParms[i][3] ];
+			qglProgramLocalParameter4fvARB( GL_VERTEX_PROGRAM_ARB, i, parm );
+		}
+
+		for ( int i = 0 ; i < newStage->numFragmentProgramImages ; i++ ) {
+			if ( newStage->fragmentProgramImages[i] ) {
+				GL_SelectTexture( i );
+				newStage->fragmentProgramImages[i]->Bind();
+			}
+		}
+		if ( newStage->etqwMegaTexture ) {
+			RB_ETQW_BindTerrain( surf, pStage->texture.image );
+		}
+		if ( newStage->etqwLitTrail ) {
+			GL_SelectTexture( 2 );
+			RB_ETQW_BindAmbientCube( surf->space->ambientCube );
+		}
+		if ( newStage->etqwEnvironmentCube ) {
+			GL_SelectTexture( 2 );
+			RB_ETQW_BindEnvironmentCube( surf->space->ambientCube );
+		}
+		if ( newStage->etqwSkyGradient && backEnd.atmo.atmospherePostValid && backEnd.atmo.atmospherePost.skyGradient ) {
+			GL_SelectTexture( 2 );
+			backEnd.atmo.atmospherePost.skyGradient->Bind();
+		}
+		qglBindProgramARB( GL_FRAGMENT_PROGRAM_ARB, smokeLowRes ? FPROG_ETQW_LITSMOKE_LOWRES : newStage->fragmentProgram );
+		qglEnable( GL_FRAGMENT_PROGRAM_ARB );
+
+		for ( int i = 0 ; i < newStage->numVertexParms ; i++ ) {
+			float	parm[4];
+			parm[0] = regs[ newStage->vertexParms[i][0] ];
+			parm[1] = regs[ newStage->vertexParms[i][1] ];
+			parm[2] = regs[ newStage->vertexParms[i][2] ];
+			parm[3] = regs[ newStage->vertexParms[i][3] ];
+			qglProgramLocalParameter4fvARB( GL_FRAGMENT_PROGRAM_ARB, i, parm );
+		}
+
+		if ( newStage->etqwCull ) {
+			GL_Cull( newStage->etqwCull - 1 );
+		}
+		if ( newStage->etqwFillLines ) {
+			qglPolygonMode( GL_FRONT_AND_BACK, GL_LINE );
+		}
+
+		// draw it
+		RB_DrawElementsWithCounters( tri );
+
+		if ( newStage->etqwFillLines ) {
+			qglPolygonMode( GL_FRONT_AND_BACK, GL_FILL );
+		}
+		if ( newStage->etqwCull ) {
+			GL_Cull( surf->material->GetCullType() );
+		}
+
+		for ( int i = 1 ; i < newStage->numFragmentProgramImages ; i++ ) {
+			if ( newStage->fragmentProgramImages[i] ) {
+				GL_SelectTexture( i );
+				globalImages->BindNull();
+			}
+		}
+		if ( newStage->megaTexture ) {
+			newStage->megaTexture->Unbind();
+		}
+		if ( newStage->etqwMegaTexture ) {
+			RB_ETQW_UnbindTerrain();
+		}
+		if ( newStage->etqwLitTrail ) {
+			GL_SelectTexture( 2 );
+			globalImages->BindNull();
+		}
+		if ( newStage->etqwLitSmoke ) {
+			GL_SelectTexture( 3 );
+			globalImages->BindNull();
+		}
+
+		GL_SelectTexture( 0 );
+
+		qglDisable( GL_VERTEX_PROGRAM_ARB );
+		qglDisable( GL_FRAGMENT_PROGRAM_ARB );
+		// Fixme: Hack to get around an apparent bug in ATI drivers.  Should remove as soon as it gets fixed.
+		qglBindProgramARB( GL_VERTEX_PROGRAM_ARB, 0 ); // FIXME: ...
+
+		qglDisableClientState( GL_COLOR_ARRAY );
+		qglDisableVertexAttribArrayARB( 9 );
+		qglDisableVertexAttribArrayARB( 10 );
+		qglDisableClientState( GL_NORMAL_ARRAY );
+		return true;
+	}
+	else if ( soft_particle 
+			 && surf->particle_radius > 0.0f 
+			 && ( src_blend == GLS_SRCBLEND_ONE || src_blend == GLS_SRCBLEND_SRC_ALPHA ) 
+			 && tr.backEndRenderer == BE_ARB2
+			 && !r_skipNewAmbient.GetBool() )
+	{
+		// SteveL #3878. Particles are automatically softened by the engine, unless they have shader programs of 
+		// their own (i.e. are "newstages" handled above). This section comes after the newstage part so that if a
+		// designer has specified their own shader programs, those will be used instead of the soft particle program.
+		if ( pStage->vertexColor == SVC_IGNORE )
+		{
+			// Ignoring vertexColor is not recommended for particles. The particle system uses vertexColor for fading.
+			// However, there are existing particle effects that don't use it, in which case we default to using the 
+			// rgb color modulation specified in the material like the "old stages" do below. 
+			color[0] = regs[pStage->color.registers[0]];
+			color[1] = regs[pStage->color.registers[1]];
+			color[2] = regs[pStage->color.registers[2]];
+			color[3] = regs[pStage->color.registers[3]];
+			qglColor4fv( color );
+		}
+		else
+		{
+			// A properly set-up particle shader
+			qglColorPointer( 4, GL_UNSIGNED_BYTE, sizeof( idDrawVert ), (void *)&ac->color );
+			qglEnableClientState( GL_COLOR_ARRAY );
+		}
+
+#if 0 // debug stuff: render particles opaque so debug colors written in the shader are properly visible
+		int dsbits = pStage->drawStateBits | GLS_DEPTHFUNC_ALWAYS;
+		dsbits &= ~(GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS);
+		//dsbits |= GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO; both values are 0, so this would be a noop
+		GL_State( dsbits );
+#endif
+		GL_State( pStage->drawStateBits | GLS_DEPTHFUNC_ALWAYS ); // Disable depth clipping. The fragment program will
+																  // handle it to allow overdraw.
+
+		qglBindProgramARB( GL_VERTEX_PROGRAM_ARB, VPROG_SOFT_PARTICLE );
+		qglEnable( GL_VERTEX_PROGRAM_ARB );
+
+		// Bind image and _currentDepth
+		GL_SelectTexture( 0 );
+		pStage->texture.image->Bind();
+		GL_SelectTexture( 1 );
+		globalImages->currentDepthImage->Bind();
+
+		qglBindProgramARB( GL_FRAGMENT_PROGRAM_ARB, FPROG_SOFT_PARTICLE );
+		qglEnable( GL_FRAGMENT_PROGRAM_ARB );
+
+#if 0 // debug stuff
+		// Set up parameters for fragment program
+		const char* srcblendstr = "???";
+		if ( src_blend >= 0 && src_blend <= 9 ) {
+			const char* blendModes[] = {
+				"ONE",
+				"ZERO",
+				"!! INVALID !!",
+				"DST_COLOR",
+				"ONE_MINUS_DST_COLOR",
+				"SRC_ALPHA",
+				"ONE_MINUS_SRC_ALPHA",
+				"DST_ALPHA",
+				"ONE_MINUS_DST_ALPHA",
+				"ALPHA_SATURATE"
+			};
+			srcblendstr = blendModes[src_blend];
+		}
+		
+
+		int dst_blend = pStage->drawStateBits & GLS_DSTBLEND_BITS;
+		const char* dstblend = "???";
+		switch ( dst_blend ) {
+#define MY_CASE(X)  case GLS_DSTBLEND_ ##X : dstblend = #X; break;
+			MY_CASE(ZERO)
+			MY_CASE(ONE)
+			MY_CASE(SRC_COLOR)
+			MY_CASE(ONE_MINUS_SRC_COLOR)
+			MY_CASE(SRC_ALPHA)
+			MY_CASE(ONE_MINUS_SRC_ALPHA)
+			MY_CASE(DST_ALPHA)
+			MY_CASE(ONE_MINUS_DST_ALPHA)
+#undef MY_CASE
+		}
+
+		printf("XX mat: %s, src_blend = %s dest_blend = %s radius = %g\n", shader->GetName(), srcblendstr, dstblend, surf->particle_radius);
+#endif
+
+		// DG: some particle materials (at least the muzzle flash in dentonmod) set the
+		//     texture matrix (with scroll, translate, scale, centerScale, shear or rotate).
+		//     Support that like in R_SetDrawInteraction() (the soft particle shader only
+		//     uses one texture, so I set the diffuse matrix for it)
+		idVec4 texMatrix[2];
+		if ( pStage->texture.hasMatrix ) {
+			texMatrix[0][0] = regs[pStage->texture.matrix[0][0]];
+			texMatrix[0][1] = regs[pStage->texture.matrix[0][1]];
+			texMatrix[0][2] = 0;
+			texMatrix[0][3] = regs[pStage->texture.matrix[0][2]];
+
+			texMatrix[1][0] = regs[pStage->texture.matrix[1][0]];
+			texMatrix[1][1] = regs[pStage->texture.matrix[1][1]];
+			texMatrix[1][2] = 0;
+			texMatrix[1][3] = regs[pStage->texture.matrix[1][2]];
+
+			// we attempt to keep scrolls from generating incredibly large texture values, but
+			// center rotations and center scales can still generate offsets that need to be > 1
+			if ( texMatrix[0][3] < -40 || texMatrix[0][3] > 40 ) {
+				texMatrix[0][3] -= (int)texMatrix[0][3];
+			}
+			if ( texMatrix[1][3] < -40 || texMatrix[1][3] > 40 ) {
+				texMatrix[1][3] -= (int)texMatrix[1][3];
+			}
+		} else {
+			texMatrix[0].Set( 1, 0, 0, 0 );
+			texMatrix[1].Set( 0, 1, 0, 0 );
+		}
+		qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_DIFFUSE_MATRIX_S, texMatrix[0].ToFloatPtr() );
+		qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_DIFFUSE_MATRIX_T, texMatrix[1].ToFloatPtr() );
+
+		// program.env[23] is the particle radius, given as { radius, 1/(faderange), 1/radius }
+		float fadeRange = 1.0f;
+		// fadeRange is the particle diameter for alpha blends (like smoke), but the particle radius for additive
+		// blends (light glares), because additive effects work differently. Fog is half as apparent when a wall
+		// is in the middle of it. Light glares lose no visibility when they have something to reflect off. See 
+		// The Dark Mod issue #3878 for diagram
+		if ( src_blend == GLS_SRCBLEND_SRC_ALPHA ) // an alpha blend material
+		{
+			fadeRange = surf->particle_radius * 2.0f;
+		}
+		else if ( src_blend == GLS_SRCBLEND_ONE ) // an additive (blend add) material
+		{
+			fadeRange = surf->particle_radius;
+		}
+
+		float parm[4] = {
+			surf->particle_radius,
+			1.0f / ( fadeRange ),
+			1.0f / surf->particle_radius,
+			0.0f
+		};
+		qglProgramEnvParameter4fvARB( GL_FRAGMENT_PROGRAM_ARB, PP_PARTICLE_RADIUS, parm );
+
+		// program.env[24] is the color channel mask. It gets added to the fade multiplier, so adding 1
+		//    to a channel will make sure it doesn't get faded at all. Particles with additive blend 
+		//    need their RGB channels modifying to blend them out. Particles with an alpha blend need 
+		//    their alpha channel modifying.
+		if ( src_blend == GLS_SRCBLEND_SRC_ALPHA ) // an alpha blend material
+		{
+			parm[0] = parm[1] = parm[2] = 1.0f; // Leave the rgb channels at full strength when fading
+			parm[3] = 0.0f;						// but fade the alpha channel
+		}
+		else if ( src_blend == GLS_SRCBLEND_ONE ) // an additive (blend add) material
+		{
+			parm[0] = parm[1] = parm[2] = 0.0f; // Fade the rgb channels but
+			parm[3] = 1.0f;						// leave the alpha channel at full strength
+		}
+		qglProgramEnvParameter4fvARB( GL_FRAGMENT_PROGRAM_ARB, PP_PARTICLE_COLCHAN_MASK, parm );
+		
+		// draw it
+		RB_DrawElementsWithCounters( tri );
+
+		// Clean up GL state
+		GL_SelectTexture( 1 );
+		globalImages->BindNull();
+		GL_SelectTexture( 0 );
+		globalImages->BindNull();
+		
+		qglDisable( GL_VERTEX_PROGRAM_ARB );
+		qglDisable( GL_FRAGMENT_PROGRAM_ARB );
+
+		if ( pStage->vertexColor != SVC_IGNORE ) {
+			qglDisableClientState( GL_COLOR_ARRAY );
+		}
+		return true;
+	}
+	return false;
+}
+
+static void RB_STD_T_RenderFixedStage( const drawSurf_t *surf, const shaderStage_t *pStage, const float *regs, idDrawVert *ac ) {
+	const srfTriangles_t *tri = surf->geo;
+	float color[4];
+
+	// set the color
+	color[0] = regs[ pStage->color.registers[0] ];
+	color[1] = regs[ pStage->color.registers[1] ];
+	color[2] = regs[ pStage->color.registers[2] ];
+	color[3] = regs[ pStage->color.registers[3] ];
+
+	// skip the entire stage if an add would be black
+	if ( ( pStage->drawStateBits & (GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS) ) == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE )
+		&& color[0] <= 0 && color[1] <= 0 && color[2] <= 0 ) {
+		return;
+	}
+
+	// skip the entire stage if a blend would be completely transparent
+	if ( ( pStage->drawStateBits & (GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS) ) == ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA )
+		&& color[3] <= 0 ) {
+		return;
+	}
+
+	// select the vertex color source
+	if ( pStage->vertexColor == SVC_IGNORE ) {
+		qglColor4fv( color );
+	} else {
+		qglColorPointer( 4, GL_UNSIGNED_BYTE, sizeof( idDrawVert ), (void *)&ac->color );
+		qglEnableClientState( GL_COLOR_ARRAY );
+
+		if ( pStage->vertexColor == SVC_INVERSE_MODULATE ) {
+			GL_TexEnv( GL_COMBINE_ARB );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_COMBINE_RGB_ARB, GL_MODULATE );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_SOURCE0_RGB_ARB, GL_TEXTURE );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_SOURCE1_RGB_ARB, GL_PRIMARY_COLOR_ARB );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_OPERAND0_RGB_ARB, GL_SRC_COLOR );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_OPERAND1_RGB_ARB, GL_ONE_MINUS_SRC_COLOR );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_RGB_SCALE_ARB, 1 );
+		}
+
+		// for vertex color and modulated color, we need to enable a second
+		// texture stage
+		if ( color[0] != 1 || color[1] != 1 || color[2] != 1 || color[3] != 1 ) {
+			GL_SelectTexture( 1 );
+
+			globalImages->whiteImage->Bind();
+			GL_TexEnv( GL_COMBINE_ARB );
+
+			qglTexEnvfv( GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, color );
+
+			qglTexEnvi( GL_TEXTURE_ENV, GL_COMBINE_RGB_ARB, GL_MODULATE );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_SOURCE0_RGB_ARB, GL_PREVIOUS_ARB );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_SOURCE1_RGB_ARB, GL_CONSTANT_ARB );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_OPERAND0_RGB_ARB, GL_SRC_COLOR );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_OPERAND1_RGB_ARB, GL_SRC_COLOR );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_RGB_SCALE_ARB, 1 );
+
+			qglTexEnvi( GL_TEXTURE_ENV, GL_COMBINE_ALPHA_ARB, GL_MODULATE );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_SOURCE0_ALPHA_ARB, GL_PREVIOUS_ARB );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_SOURCE1_ALPHA_ARB, GL_CONSTANT_ARB );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_OPERAND0_ALPHA_ARB, GL_SRC_ALPHA );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_OPERAND1_ALPHA_ARB, GL_SRC_ALPHA );
+			qglTexEnvi( GL_TEXTURE_ENV, GL_ALPHA_SCALE, 1 );
+
+			GL_SelectTexture( 0 );
+		}
+	}
+
+	// bind the texture
+	RB_BindVariableStageImage( &pStage->texture, regs );
+
+	// set the state
+	GL_State( pStage->drawStateBits );
+
+	RB_PrepareStageTexturing( pStage, surf, ac );
+
+	// draw it
+	RB_DrawElementsWithCounters( tri );
+
+	RB_FinishStageTexturing( pStage, surf, ac );
+
+	if ( pStage->vertexColor != SVC_IGNORE ) {
+		qglDisableClientState( GL_COLOR_ARRAY );
+
+		GL_SelectTexture( 1 );
+		GL_TexEnv( GL_MODULATE );
+		globalImages->BindNull();
+		GL_SelectTexture( 0 );
+		GL_TexEnv( GL_MODULATE );
+	}
 }
 
 /*
@@ -752,7 +1181,6 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 	const idMaterial	*shader;
 	const shaderStage_t *pStage;
 	const float	*regs;
-	float		color[4];
 	const srfTriangles_t	*tri;
 
 	tri = surf->geo;
@@ -774,13 +1202,7 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 	}
 
 	// change the scissor if needed
-	if ( r_useScissor.GetBool() && !backEnd.currentScissor.Equals( surf->scissorRect ) ) {
-		backEnd.currentScissor = surf->scissorRect;
-		qglScissor( backEnd.viewDef->viewport.x1 + backEnd.currentScissor.x1,
-			backEnd.viewDef->viewport.y1 + backEnd.currentScissor.y1,
-			backEnd.currentScissor.x2 + 1 - backEnd.currentScissor.x1,
-			backEnd.currentScissor.y2 + 1 - backEnd.currentScissor.y1 );
-	}
+	RB_SetScissor( surf->scissorRect, false );
 
 	// some deforms may disable themselves by setting numIndexes = 0
 	if ( !tri->numIndexes ) {
@@ -838,357 +1260,18 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 			continue;
 		}
 
+		if ( pStage->etqwPostProcessBuffer ) {
+			continue;
+		}
+
 		// determine the blend mode (used by soft particles #3878)
 		const int src_blend = pStage->drawStateBits & GLS_SRCBLEND_BITS;
 
 		// see if we are a new-style stage
-		newShaderStage_t *newStage = pStage->newStage;
-		if ( newStage ) {
-			//--------------------------
-			//
-			// new style stages
-			//
-			//--------------------------
-
-			// completely skip the stage if we don't have the capability
-			if ( tr.backEndRenderer != BE_ARB2 ) {
-				continue;
-			}
-			if ( r_skipNewAmbient.GetBool() ) {
-				continue;
-			}
-			qglColorPointer( 4, GL_UNSIGNED_BYTE, sizeof( idDrawVert ), (void *)&ac->color );
-			qglVertexAttribPointerARB( 9, 3, GL_FLOAT, false, sizeof( idDrawVert ), ac->tangents[0].ToFloatPtr() );
-			qglVertexAttribPointerARB( 10, 3, GL_FLOAT, false, sizeof( idDrawVert ), ac->tangents[1].ToFloatPtr() );
-			qglNormalPointer( GL_FLOAT, sizeof( idDrawVert ), ac->normal.ToFloatPtr() );
-
-			qglEnableClientState( GL_COLOR_ARRAY );
-			qglEnableVertexAttribArrayARB( 9 );
-			qglEnableVertexAttribArrayARB( 10 );
-			qglEnableClientState( GL_NORMAL_ARRAY );
-
-			GL_State( pStage->drawStateBits );
-
-			qglBindProgramARB( GL_VERTEX_PROGRAM_ARB, newStage->vertexProgram );
-			qglEnable( GL_VERTEX_PROGRAM_ARB );
-
-			// megaTextures bind a lot of images and set a lot of parameters
-			if ( newStage->megaTexture ) {
-				newStage->megaTexture->SetMappingForSurface( tri );
-				idVec3	localViewer;
-				R_GlobalPointToLocal( surf->space->modelMatrix, backEnd.viewDef->renderView.vieworg, localViewer );
-				newStage->megaTexture->BindForViewOrigin( localViewer );
-			}
-
-			for ( int i = 0 ; i < newStage->numVertexParms ; i++ ) {
-				float	parm[4];
-				parm[0] = regs[ newStage->vertexParms[i][0] ];
-				parm[1] = regs[ newStage->vertexParms[i][1] ];
-				parm[2] = regs[ newStage->vertexParms[i][2] ];
-				parm[3] = regs[ newStage->vertexParms[i][3] ];
-				qglProgramLocalParameter4fvARB( GL_VERTEX_PROGRAM_ARB, i, parm );
-			}
-
-			for ( int i = 0 ; i < newStage->numFragmentProgramImages ; i++ ) {
-				if ( newStage->fragmentProgramImages[i] ) {
-					GL_SelectTexture( i );
-					newStage->fragmentProgramImages[i]->Bind();
-				}
-			}
-			qglBindProgramARB( GL_FRAGMENT_PROGRAM_ARB, newStage->fragmentProgram );
-			qglEnable( GL_FRAGMENT_PROGRAM_ARB );
-
-			// draw it
-			RB_DrawElementsWithCounters( tri );
-
-			for ( int i = 1 ; i < newStage->numFragmentProgramImages ; i++ ) {
-				if ( newStage->fragmentProgramImages[i] ) {
-					GL_SelectTexture( i );
-					globalImages->BindNull();
-				}
-			}
-			if ( newStage->megaTexture ) {
-				newStage->megaTexture->Unbind();
-			}
-
-			GL_SelectTexture( 0 );
-
-			qglDisable( GL_VERTEX_PROGRAM_ARB );
-			qglDisable( GL_FRAGMENT_PROGRAM_ARB );
-			// Fixme: Hack to get around an apparent bug in ATI drivers.  Should remove as soon as it gets fixed.
-			qglBindProgramARB( GL_VERTEX_PROGRAM_ARB, 0 ); // FIXME: ...
-
-			qglDisableClientState( GL_COLOR_ARRAY );
-			qglDisableVertexAttribArrayARB( 9 );
-			qglDisableVertexAttribArrayARB( 10 );
-			qglDisableClientState( GL_NORMAL_ARRAY );
+		if ( RB_STD_T_RenderProgramStage( surf, pStage, regs, ac, soft_particle, src_blend ) ) {
 			continue;
 		}
-		else if ( soft_particle 
-				 && surf->particle_radius > 0.0f 
-				 && ( src_blend == GLS_SRCBLEND_ONE || src_blend == GLS_SRCBLEND_SRC_ALPHA ) 
-				 && tr.backEndRenderer == BE_ARB2
-				 && !r_skipNewAmbient.GetBool() )
-		{
-			// SteveL #3878. Particles are automatically softened by the engine, unless they have shader programs of 
-			// their own (i.e. are "newstages" handled above). This section comes after the newstage part so that if a
-			// designer has specified their own shader programs, those will be used instead of the soft particle program.
-			if ( pStage->vertexColor == SVC_IGNORE )
-			{
-				// Ignoring vertexColor is not recommended for particles. The particle system uses vertexColor for fading.
-				// However, there are existing particle effects that don't use it, in which case we default to using the 
-				// rgb color modulation specified in the material like the "old stages" do below. 
-				color[0] = regs[pStage->color.registers[0]];
-				color[1] = regs[pStage->color.registers[1]];
-				color[2] = regs[pStage->color.registers[2]];
-				color[3] = regs[pStage->color.registers[3]];
-				qglColor4fv( color );
-			}
-			else
-			{
-				// A properly set-up particle shader
-				qglColorPointer( 4, GL_UNSIGNED_BYTE, sizeof( idDrawVert ), (void *)&ac->color );
-				qglEnableClientState( GL_COLOR_ARRAY );
-			}
-
-#if 0 // debug stuff: render particles opaque so debug colors written in the shader are properly visible
-			int dsbits = pStage->drawStateBits | GLS_DEPTHFUNC_ALWAYS;
-			dsbits &= ~(GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS);
-			//dsbits |= GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO; both values are 0, so this would be a noop
-			GL_State( dsbits );
-#endif
-			GL_State( pStage->drawStateBits | GLS_DEPTHFUNC_ALWAYS ); // Disable depth clipping. The fragment program will
-																	  // handle it to allow overdraw.
-
-			qglBindProgramARB( GL_VERTEX_PROGRAM_ARB, VPROG_SOFT_PARTICLE );
-			qglEnable( GL_VERTEX_PROGRAM_ARB );
-
-			// Bind image and _currentDepth
-			GL_SelectTexture( 0 );
-			pStage->texture.image->Bind();
-			GL_SelectTexture( 1 );
-			globalImages->currentDepthImage->Bind();
-
-			qglBindProgramARB( GL_FRAGMENT_PROGRAM_ARB, FPROG_SOFT_PARTICLE );
-			qglEnable( GL_FRAGMENT_PROGRAM_ARB );
-
-#if 0 // debug stuff
-			// Set up parameters for fragment program
-			const char* srcblendstr = "???";
-			if ( src_blend >= 0 && src_blend <= 9 ) {
-				const char* blendModes[] = {
-					"ONE",
-					"ZERO",
-					"!! INVALID !!",
-					"DST_COLOR",
-					"ONE_MINUS_DST_COLOR",
-					"SRC_ALPHA",
-					"ONE_MINUS_SRC_ALPHA",
-					"DST_ALPHA",
-					"ONE_MINUS_DST_ALPHA",
-					"ALPHA_SATURATE"
-				};
-				srcblendstr = blendModes[src_blend];
-			}
-			
-
-			int dst_blend = pStage->drawStateBits & GLS_DSTBLEND_BITS;
-			const char* dstblend = "???";
-			switch ( dst_blend ) {
-#define MY_CASE(X)  case GLS_DSTBLEND_ ##X : dstblend = #X; break;
-				MY_CASE(ZERO)
-				MY_CASE(ONE)
-				MY_CASE(SRC_COLOR)
-				MY_CASE(ONE_MINUS_SRC_COLOR)
-				MY_CASE(SRC_ALPHA)
-				MY_CASE(ONE_MINUS_SRC_ALPHA)
-				MY_CASE(DST_ALPHA)
-				MY_CASE(ONE_MINUS_DST_ALPHA)
-#undef MY_CASE
-			}
-
-			printf("XX mat: %s, src_blend = %s dest_blend = %s radius = %g\n", shader->GetName(), srcblendstr, dstblend, surf->particle_radius);
-#endif
-
-			// DG: some particle materials (at least the muzzle flash in dentonmod) set the
-			//     texture matrix (with scroll, translate, scale, centerScale, shear or rotate).
-			//     Support that like in R_SetDrawInteraction() (the soft particle shader only
-			//     uses one texture, so I set the diffuse matrix for it)
-			idVec4 texMatrix[2];
-			if ( pStage->texture.hasMatrix ) {
-				texMatrix[0][0] = regs[pStage->texture.matrix[0][0]];
-				texMatrix[0][1] = regs[pStage->texture.matrix[0][1]];
-				texMatrix[0][2] = 0;
-				texMatrix[0][3] = regs[pStage->texture.matrix[0][2]];
-
-				texMatrix[1][0] = regs[pStage->texture.matrix[1][0]];
-				texMatrix[1][1] = regs[pStage->texture.matrix[1][1]];
-				texMatrix[1][2] = 0;
-				texMatrix[1][3] = regs[pStage->texture.matrix[1][2]];
-
-				// we attempt to keep scrolls from generating incredibly large texture values, but
-				// center rotations and center scales can still generate offsets that need to be > 1
-				if ( texMatrix[0][3] < -40 || texMatrix[0][3] > 40 ) {
-					texMatrix[0][3] -= (int)texMatrix[0][3];
-				}
-				if ( texMatrix[1][3] < -40 || texMatrix[1][3] > 40 ) {
-					texMatrix[1][3] -= (int)texMatrix[1][3];
-				}
-			} else {
-				texMatrix[0].Set( 1, 0, 0, 0 );
-				texMatrix[1].Set( 0, 1, 0, 0 );
-			}
-			qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_DIFFUSE_MATRIX_S, texMatrix[0].ToFloatPtr() );
-			qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_DIFFUSE_MATRIX_T, texMatrix[1].ToFloatPtr() );
-
-			// program.env[23] is the particle radius, given as { radius, 1/(faderange), 1/radius }
-			float fadeRange = 1.0f;
-			// fadeRange is the particle diameter for alpha blends (like smoke), but the particle radius for additive
-			// blends (light glares), because additive effects work differently. Fog is half as apparent when a wall
-			// is in the middle of it. Light glares lose no visibility when they have something to reflect off. See 
-			// The Dark Mod issue #3878 for diagram
-			if ( src_blend == GLS_SRCBLEND_SRC_ALPHA ) // an alpha blend material
-			{
-				fadeRange = surf->particle_radius * 2.0f;
-			}
-			else if ( src_blend == GLS_SRCBLEND_ONE ) // an additive (blend add) material
-			{
-				fadeRange = surf->particle_radius;
-			}
-
-			float parm[4] = {
-				surf->particle_radius,
-				1.0f / ( fadeRange ),
-				1.0f / surf->particle_radius,
-				0.0f
-			};
-			qglProgramEnvParameter4fvARB( GL_FRAGMENT_PROGRAM_ARB, PP_PARTICLE_RADIUS, parm );
-
-			// program.env[24] is the color channel mask. It gets added to the fade multiplier, so adding 1
-			//    to a channel will make sure it doesn't get faded at all. Particles with additive blend 
-			//    need their RGB channels modifying to blend them out. Particles with an alpha blend need 
-			//    their alpha channel modifying.
-			if ( src_blend == GLS_SRCBLEND_SRC_ALPHA ) // an alpha blend material
-			{
-				parm[0] = parm[1] = parm[2] = 1.0f; // Leave the rgb channels at full strength when fading
-				parm[3] = 0.0f;						// but fade the alpha channel
-			}
-			else if ( src_blend == GLS_SRCBLEND_ONE ) // an additive (blend add) material
-			{
-				parm[0] = parm[1] = parm[2] = 0.0f; // Fade the rgb channels but
-				parm[3] = 1.0f;						// leave the alpha channel at full strength
-			}
-			qglProgramEnvParameter4fvARB( GL_FRAGMENT_PROGRAM_ARB, PP_PARTICLE_COLCHAN_MASK, parm );
-			
-			// draw it
-			RB_DrawElementsWithCounters( tri );
-
-			// Clean up GL state
-			GL_SelectTexture( 1 );
-			globalImages->BindNull();
-			GL_SelectTexture( 0 );
-			globalImages->BindNull();
-			
-			qglDisable( GL_VERTEX_PROGRAM_ARB );
-			qglDisable( GL_FRAGMENT_PROGRAM_ARB );
-
-			if ( pStage->vertexColor != SVC_IGNORE ) {
-				qglDisableClientState( GL_COLOR_ARRAY );
-			}
-			continue;
-		}
-
-		//--------------------------
-		//
-		// old style stages
-		//
-		//--------------------------
-
-		// set the color
-		color[0] = regs[ pStage->color.registers[0] ];
-		color[1] = regs[ pStage->color.registers[1] ];
-		color[2] = regs[ pStage->color.registers[2] ];
-		color[3] = regs[ pStage->color.registers[3] ];
-
-		// skip the entire stage if an add would be black
-		if ( ( pStage->drawStateBits & (GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS) ) == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE )
-			&& color[0] <= 0 && color[1] <= 0 && color[2] <= 0 ) {
-			continue;
-		}
-
-		// skip the entire stage if a blend would be completely transparent
-		if ( ( pStage->drawStateBits & (GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS) ) == ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA )
-			&& color[3] <= 0 ) {
-			continue;
-		}
-
-		// select the vertex color source
-		if ( pStage->vertexColor == SVC_IGNORE ) {
-			qglColor4fv( color );
-		} else {
-			qglColorPointer( 4, GL_UNSIGNED_BYTE, sizeof( idDrawVert ), (void *)&ac->color );
-			qglEnableClientState( GL_COLOR_ARRAY );
-
-			if ( pStage->vertexColor == SVC_INVERSE_MODULATE ) {
-				GL_TexEnv( GL_COMBINE_ARB );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_COMBINE_RGB_ARB, GL_MODULATE );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_SOURCE0_RGB_ARB, GL_TEXTURE );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_SOURCE1_RGB_ARB, GL_PRIMARY_COLOR_ARB );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_OPERAND0_RGB_ARB, GL_SRC_COLOR );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_OPERAND1_RGB_ARB, GL_ONE_MINUS_SRC_COLOR );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_RGB_SCALE_ARB, 1 );
-			}
-
-			// for vertex color and modulated color, we need to enable a second
-			// texture stage
-			if ( color[0] != 1 || color[1] != 1 || color[2] != 1 || color[3] != 1 ) {
-				GL_SelectTexture( 1 );
-
-				globalImages->whiteImage->Bind();
-				GL_TexEnv( GL_COMBINE_ARB );
-
-				qglTexEnvfv( GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, color );
-
-				qglTexEnvi( GL_TEXTURE_ENV, GL_COMBINE_RGB_ARB, GL_MODULATE );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_SOURCE0_RGB_ARB, GL_PREVIOUS_ARB );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_SOURCE1_RGB_ARB, GL_CONSTANT_ARB );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_OPERAND0_RGB_ARB, GL_SRC_COLOR );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_OPERAND1_RGB_ARB, GL_SRC_COLOR );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_RGB_SCALE_ARB, 1 );
-
-				qglTexEnvi( GL_TEXTURE_ENV, GL_COMBINE_ALPHA_ARB, GL_MODULATE );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_SOURCE0_ALPHA_ARB, GL_PREVIOUS_ARB );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_SOURCE1_ALPHA_ARB, GL_CONSTANT_ARB );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_OPERAND0_ALPHA_ARB, GL_SRC_ALPHA );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_OPERAND1_ALPHA_ARB, GL_SRC_ALPHA );
-				qglTexEnvi( GL_TEXTURE_ENV, GL_ALPHA_SCALE, 1 );
-
-				GL_SelectTexture( 0 );
-			}
-		}
-
-		// bind the texture
-		RB_BindVariableStageImage( &pStage->texture, regs );
-
-		// set the state
-		GL_State( pStage->drawStateBits );
-
-		RB_PrepareStageTexturing( pStage, surf, ac );
-
-		// draw it
-		RB_DrawElementsWithCounters( tri );
-
-		RB_FinishStageTexturing( pStage, surf, ac );
-
-		if ( pStage->vertexColor != SVC_IGNORE ) {
-			qglDisableClientState( GL_COLOR_ARRAY );
-
-			GL_SelectTexture( 1 );
-			GL_TexEnv( GL_MODULATE );
-			globalImages->BindNull();
-			GL_SelectTexture( 0 );
-			GL_TexEnv( GL_MODULATE );
-		}
+		RB_STD_T_RenderFixedStage( surf, pStage, regs, ac );
 	}
 
 	// reset polygon offset
@@ -1208,6 +1291,8 @@ RB_STD_DrawShaderPasses
 Draw non-light dependent passes
 =====================
 */
+void RB_ETQW_AtmosphereFog( void );
+
 int RB_STD_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 	int				i;
 
@@ -1247,13 +1332,25 @@ int RB_STD_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 	// because we want to defer the matrix load because many
 	// surfaces won't draw any ambient passes
 	backEnd.currentSpace = NULL;
+	const viewDef_t *waterCopiedView = NULL;
+	bool smokeDrawn = false;
 	for (i = 0  ; i < numDrawSurfs ; i++ ) {
 		if ( drawSurfs[i]->material->SuppressInSubview() ) {
 			continue;
 		}
 
+		if ( drawSurfs[i]->material->IsEtqwLitSmoke() && drawSurfs[i]->material->GetSort() < SS_POST_PROCESS && RB_ETQW_SmokeLowResActive() ) {
+			if ( !smokeDrawn ) {
+				RB_ETQW_DrawSmoke( drawSurfs + i, numDrawSurfs - i );
+				smokeDrawn = true;
+				backEnd.currentSpace = NULL;
+				RB_SetProgramEnvironment( isPostProcess );
+			}
+			continue;
+		}
+
 		if ( backEnd.viewDef->isXraySubview && drawSurfs[i]->space->entityDef ) {
-			if ( drawSurfs[i]->space->entityDef->parms.xrayIndex != 2 ) {
+			if ( drawSurfs[i]->space->xrayIndex != 2 ) {
 				continue;
 			}
 		}
@@ -1262,6 +1359,15 @@ int RB_STD_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 		if ( drawSurfs[i]->material->GetSort() >= SS_POST_PROCESS
 			&& !backEnd.currentRenderCopied ) {
 			break;
+		}
+
+		if ( drawSurfs[i]->material->IsEtqwWater() && waterCopiedView != backEnd.viewDef
+			&& backEnd.viewDef->viewEntitys && tr.backEndRenderer == BE_ARB2 ) {
+			GL_SelectTexture( 0 );
+			globalImages->currentRenderImage->CopyFramebuffer( backEnd.viewDef->viewport.x1,
+				backEnd.viewDef->viewport.y1,  backEnd.viewDef->viewport.x2 -  backEnd.viewDef->viewport.x1 + 1,
+				backEnd.viewDef->viewport.y2 -  backEnd.viewDef->viewport.y1 + 1, true );
+			waterCopiedView = backEnd.viewDef;
 		}
 
 		RB_STD_T_RenderShaderPasses( drawSurfs[i] );
@@ -1566,6 +1672,10 @@ static void RB_T_BlendLight( const drawSurf_t *surf ) {
 
 		GL_SelectTexture( 1 );
 		qglTexGenfv( GL_S, GL_OBJECT_PLANE, lightProject[3].ToFloatPtr() );
+
+		for ( i = 0 ; i < 4 ; i++ ) {
+			qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, PP_ETQW_LIGHT_PROJECT0 + i, lightProject[i].ToFloatPtr() );
+		}
 	}
 
 	// this gets used for both blend lights and shadow draws
@@ -1630,6 +1740,24 @@ static void RB_BlendLight( const drawSurf_t *drawSurfs,  const drawSurf_t *drawS
 
 		GL_SelectTexture( 0 );
 		stage->texture.image->Bind();
+
+		const newShaderStage_t *newStage = stage->newStage;
+		if ( newStage && tr.backEndRenderer == BE_ARB2 ) {
+			qglBindProgramARB( GL_VERTEX_PROGRAM_ARB, newStage->vertexProgram );
+			qglEnable( GL_VERTEX_PROGRAM_ARB );
+			qglBindProgramARB( GL_FRAGMENT_PROGRAM_ARB, newStage->fragmentProgram );
+			qglEnable( GL_FRAGMENT_PROGRAM_ARB );
+			for ( int j = 0 ; j < newStage->numVertexParms ; j++ ) {
+				const float parm[4] = { regs[ newStage->vertexParms[j][0] ], regs[ newStage->vertexParms[j][1] ], regs[ newStage->vertexParms[j][2] ], regs[ newStage->vertexParms[j][3] ] };
+				qglProgramLocalParameter4fvARB( GL_VERTEX_PROGRAM_ARB, j, parm );
+				qglProgramLocalParameter4fvARB( GL_FRAGMENT_PROGRAM_ARB, j, parm );
+			}
+			RB_RenderDrawSurfChainWithFunction( drawSurfs, RB_T_BlendLight );
+			RB_RenderDrawSurfChainWithFunction( drawSurfs2, RB_T_BlendLight );
+			qglDisable( GL_VERTEX_PROGRAM_ARB );
+			qglDisable( GL_FRAGMENT_PROGRAM_ARB );
+			continue;
+		}
 
 		if ( stage->texture.hasMatrix ) {
 			RB_LoadShaderTextureMatrix( regs, &stage->texture );
@@ -1711,23 +1839,9 @@ RB_FogPass
 ==================
 */
 static void RB_FogPass( const drawSurf_t *drawSurfs,  const drawSurf_t *drawSurfs2 ) {
-	const srfTriangles_t*frustumTris;
-	drawSurf_t			ds;
 	const idMaterial	*lightShader;
 	const shaderStage_t	*stage;
 	const float			*regs;
-
-	// create a surface for the light frustom triangles, which are oriented drawn side out
-	frustumTris = backEnd.vLight->frustumTris;
-
-	// if we ran out of vertex cache memory, skip it
-	if ( !frustumTris->ambientCache ) {
-		return;
-	}
-	memset( &ds, 0, sizeof( ds ) );
-	ds.space = &backEnd.viewDef->worldSpace;
-	ds.geo = frustumTris;
-	ds.scissorRect = backEnd.viewDef->scissor;
 
 	// find the current color and density of the fog
 	lightShader = backEnd.vLight->lightShader;
@@ -1783,10 +1897,12 @@ static void RB_FogPass( const drawSurf_t *drawSurfs,  const drawSurf_t *drawSurf
 	qglEnable( GL_TEXTURE_GEN_T );
 
 	// T will get a texgen for the fade plane, which is always the "top" plane on unrotated lights
-	fogPlanes[2][0] = 0.001f * backEnd.vLight->fogPlane[0];
-	fogPlanes[2][1] = 0.001f * backEnd.vLight->fogPlane[1];
-	fogPlanes[2][2] = 0.001f * backEnd.vLight->fogPlane[2];
-	fogPlanes[2][3] = 0.001f * backEnd.vLight->fogPlane[3];
+	const int enterPower = lightShader->GetEtqwFogEnterPowerRegister();
+	const float enterScale = enterPower >= 0 && regs[ enterPower ] > 0.0f ? 0.001f * regs[ enterPower ] : 0.001f;
+	fogPlanes[2][0] = enterScale * backEnd.vLight->fogPlane[0];
+	fogPlanes[2][1] = enterScale * backEnd.vLight->fogPlane[1];
+	fogPlanes[2][2] = enterScale * backEnd.vLight->fogPlane[2];
+	fogPlanes[2][3] = enterScale * backEnd.vLight->fogPlane[3];
 
 	// S is based on the view origin
 	float s = backEnd.viewDef->renderView.vieworg * fogPlanes[2].Normal() + fogPlanes[2][3];
@@ -1802,13 +1918,6 @@ static void RB_FogPass( const drawSurf_t *drawSurfs,  const drawSurf_t *drawSurf
 	// draw it
 	RB_RenderDrawSurfChainWithFunction( drawSurfs, RB_T_BasicFog );
 	RB_RenderDrawSurfChainWithFunction( drawSurfs2, RB_T_BasicFog );
-
-	// the light frustum bounding planes aren't in the depth buffer, so use depthfunc_less instead
-	// of depthfunc_equal
-	GL_State( GLS_DEPTHMASK | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_DEPTHFUNC_LESS );
-	GL_Cull( CT_BACK_SIDED );
-	RB_RenderDrawSurfChainWithFunction( &ds, RB_T_BasicFog );
-	GL_Cull( CT_FRONT_SIDED );
 
 	GL_SelectTexture( 1 );
 	qglDisable( GL_TEXTURE_GEN_S );
@@ -1826,7 +1935,7 @@ static void RB_FogPass( const drawSurf_t *drawSurfs,  const drawSurf_t *drawSurf
 RB_STD_FogAllLights
 ==================
 */
-void RB_STD_FogAllLights( void ) {
+void RB_STD_FogAllLights( int which ) {
 	viewLight_t	*vLight;
 
 	if ( r_skipFogLights.GetBool() || r_showOverDraw.GetInteger() != 0
@@ -1843,19 +1952,16 @@ void RB_STD_FogAllLights( void ) {
 		if ( !vLight->lightShader->IsFogLight() && !vLight->lightShader->IsBlendLight() ) {
 			continue;
 		}
+		if ( which != FOG_ALL && vLight->lightShader->IsEtqwRefractableFog() != ( which == FOG_REFRACTABLE ) ) {
+			continue;
+		}
 
 #if 0 // _D3XP disabled that
 		if ( r_ignore.GetInteger() ) {
 			// we use the stencil buffer to guarantee that no pixels will be
 			// double fogged, which happens in some areas that are thousands of
 			// units from the origin
-			backEnd.currentScissor = vLight->scissorRect;
-			if ( r_useScissor.GetBool() ) {
-				qglScissor( backEnd.viewDef->viewport.x1 + backEnd.currentScissor.x1,
-					backEnd.viewDef->viewport.y1 + backEnd.currentScissor.y1,
-					backEnd.currentScissor.x2 + 1 - backEnd.currentScissor.x1,
-					backEnd.currentScissor.y2 + 1 - backEnd.currentScissor.y1 );
-			}
+			RB_SetScissor( vLight->scissorRect, true );
 			qglClear( GL_STENCIL_BUFFER_BIT );
 
 			qglEnable( GL_STENCIL_TEST );
@@ -1882,6 +1988,23 @@ void RB_STD_FogAllLights( void ) {
 
 //=========================================================================================
 
+void RB_SetScissor( const idScreenRect &rect, bool always ) {
+	if ( !always && backEnd.currentScissor.Equals( rect ) ) {
+		return;
+	}
+	backEnd.currentScissor = rect;
+	if ( r_useScissor.GetBool() ) {
+		qglScissor( tr.viewportOffset[0] + backEnd.viewDef->viewport.x1 + rect.x1,
+			tr.viewportOffset[1] + backEnd.viewDef->viewport.y1 + rect.y1,
+			rect.x2 + 1 - rect.x1,
+			rect.y2 + 1 - rect.y1 );
+	}
+}
+
+void RB_SetViewScissor( void ) {
+	RB_SetScissor( backEnd.viewDef->scissor, true );
+}
+
 /*
 ==================
 RB_STD_LightScale
@@ -1902,13 +2025,7 @@ void RB_STD_LightScale( void ) {
 	}
 
 	// the scissor may be smaller than the viewport for subviews
-	if ( r_useScissor.GetBool() ) {
-		qglScissor( backEnd.viewDef->viewport.x1 + backEnd.viewDef->scissor.x1,
-			backEnd.viewDef->viewport.y1 + backEnd.viewDef->scissor.y1,
-			backEnd.viewDef->scissor.x2 - backEnd.viewDef->scissor.x1 + 1,
-			backEnd.viewDef->scissor.y2 - backEnd.viewDef->scissor.y1 + 1 );
-		backEnd.currentScissor = backEnd.viewDef->scissor;
-	}
+	RB_SetViewScissor();
 
 	// full screen blends
 	qglLoadIdentity();
@@ -1950,12 +2067,6 @@ void RB_STD_LightScale( void ) {
 
 //=========================================================================================
 
-/*
-=============
-RB_STD_DrawView
-
-=============
-*/
 void	RB_STD_DrawView( void ) {
 	drawSurf_t	 **drawSurfs;
 	int			numDrawSurfs;
@@ -1965,22 +2076,37 @@ void	RB_STD_DrawView( void ) {
 	drawSurfs = (drawSurf_t **)&backEnd.viewDef->drawSurfs[0];
 	numDrawSurfs = backEnd.viewDef->numDrawSurfs;
 
+	RB_GPUTime( "view" );
+
+	RB_ETQW_DrawSunShadowMaps();
+	RB_GPUTime( "shadowmaps" );
+
 	// clear the z buffer, set the projection matrix, etc
 	RB_BeginDrawingView();
 
 	// decide how much overbrighting we are going to do
 	RB_DetermineLightScale();
 
+	RB_ETQW_SetSunParms();
+
 	// fill the depth buffer and clear color buffer to black except on
 	// subviews
 	RB_STD_FillDepthBuffer( drawSurfs, numDrawSurfs );
+	RB_GPUTime( "depth" );
+
+	RB_ETQW_ClearGlareMask();
 
 	// main light renderer
 	switch( tr.backEndRenderer ) {
 	case BE_ARB2:
+		RB_ETQW_SetDepthLinear();
 		RB_ARB2_DrawInteractions();
 		break;
 	}
+
+	RB_GPUTime( "interactions" );
+
+	RB_ETQW_SetSunParms();
 
 	// disable stencil shadow test
 	qglStencilFunc( GL_ALWAYS, 128, 255 );
@@ -1988,16 +2114,59 @@ void	RB_STD_DrawView( void ) {
 	// uplight the entire screen to crutch up not having better blending range
 	RB_STD_LightScale();
 
+	RB_ETQW_DrawStuff();
+	RB_GPUTime( "stuff" );
+
 	// now draw any non-light dependent shading passes
-	int	processed = RB_STD_DrawShaderPasses( drawSurfs, numDrawSurfs );
+	bool refractableFogDone = false;
+	int refraction = 0;
+	while ( refraction < numDrawSurfs && drawSurfs[refraction]->material->GetSort() < SS_DECAL + 0.7f ) {
+		refraction++;
+	}
+	int	processed = refraction ? RB_STD_DrawShaderPasses( drawSurfs, refraction ) : 0;
+	if ( processed == refraction ) {
+		RB_STD_FogAllLights( FOG_REFRACTABLE );
+		refractableFogDone = true;
+	}
+	if ( processed < refraction ) {
+		RB_GPUTime( "opaque" );
+		if ( RB_ETQW_AtmosphereFogActive() ) {
+			RB_CaptureDepth();
+		}
+	} else if ( RB_ETQW_AtmosphereFogActive() ) {
+		int split = refraction;
+		while ( split < numDrawSurfs && drawSurfs[split]->material->GetSort() < SS_MEDIUM ) {
+			split++;
+		}
+		processed += split > refraction ? RB_STD_DrawShaderPasses( drawSurfs + refraction, split - refraction ) : 0;
+		RB_GPUTime( "opaque" );
+		if ( processed == split ) {
+			RB_ETQW_AtmosphereFog();
+			RB_GPUTime( "fog" );
+			if ( split < numDrawSurfs ) {
+				processed = split + RB_STD_DrawShaderPasses( drawSurfs + split, numDrawSurfs - split );
+			}
+		} else {
+			RB_CaptureDepth();
+		}
+	} else if ( refraction < numDrawSurfs ) {
+		processed += RB_STD_DrawShaderPasses( drawSurfs + refraction, numDrawSurfs - refraction );
+	}
+
+	RB_GPUTime( "translucent" );
 
 	// fob and blend lights
-	RB_STD_FogAllLights();
+	RB_STD_FogAllLights( refractableFogDone ? FOG_OTHERS : FOG_ALL );
 
 	// now draw any post-processing effects using _currentRender
 	if ( processed < numDrawSurfs ) {
 		RB_STD_DrawShaderPasses( drawSurfs+processed, numDrawSurfs-processed );
 	}
+
+	RB_GPUTime( "postsort" );
+
+	RB_ETQW_PostProcess();
+	RB_GPUTime( "glare" );
 
 	RB_RenderDebugTools( drawSurfs, numDrawSurfs );
 

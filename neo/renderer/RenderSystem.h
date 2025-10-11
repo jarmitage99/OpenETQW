@@ -32,6 +32,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/Common.h"
 #include "renderer/Model.h"
 
+class idImage;
+
 /*
 ===============================================================================
 
@@ -58,6 +60,7 @@ typedef struct glconfig_s {
 	int					maxTextureCoords;
 	int					maxTextureImageUnits;
 	float				maxTextureAnisotropy;
+	int					maxSamples;
 
 	int					colorBits, alphabits, depthBits, stencilBits;
 
@@ -218,6 +221,12 @@ public:
 	// GUI drawing just involves shader parameter setting and axial image subsections
 	virtual void			SetColor( const idVec4 &rgba ) = 0;
 	virtual void			SetColor4( float r, float g, float b, float a ) = 0;
+	virtual void			SetGuiShaderParm( int index, float value ) = 0;
+	virtual int				GetNumVideoModes( void ) const = 0;
+	virtual bool			GetVideoMode( int mode, int &width, int &height ) const = 0;
+	virtual int				GetMaxMultiSamples( void ) const = 0;
+	virtual void			SetGuiColorParms( bool fromColor ) = 0;
+	virtual void			SetGuiMaskRect( float x, float y, float w, float h ) = 0;
 
 	virtual void			DrawStretchPic( const idDrawVert *verts, const glIndex_t *indexes, int vertCount, int indexCount, const idMaterial *material,
 											bool clip = true, float min_x = 0.0f, float min_y = 0.0f, float max_x = 640.0f, float max_y = 480.0f ) = 0;
@@ -226,6 +235,7 @@ public:
 	virtual void			DrawStretchTri ( idVec2 p1, idVec2 p2, idVec2 p3, idVec2 t1, idVec2 t2, idVec2 t3, const idMaterial *material ) = 0;
 	virtual void			GlobalToNormalizedDeviceCoordinates( const idVec3 &global, idVec3 &ndc ) = 0;
 	virtual void			GetGLSettings( int& width, int& height ) = 0;
+	virtual bool			GetMaterialImageSourceSize( const idMaterial *material, int &width, int &height ) = 0;
 	virtual void			PrintMemInfo( MemInfo_t *mi ) = 0;
 
 	virtual void			DrawSmallChar( int x, int y, int ch, const idMaterial *material ) = 0;
@@ -258,6 +268,37 @@ public:
 	// markers.  Use WriteRender() instead.
 	virtual void			TakeScreenshot( int width, int height, const char *fileName, int samples, struct renderView_s *ref ) = 0;
 
+	virtual float			SetAmbientCubeLights( int numLights, const idVec3 *directions, const idVec3 *colors, const idVec3 &ambientColor ) = 0;
+	virtual void			SetAmbientCubeBrightness( float brightness ) = 0;
+	virtual int				RegisterAmbientCube( const char *name, int numLights, const idVec3 *directions, const idVec3 *colors, float brightness, const idVec3 &ambientColor, const idVec3 &minSpecAmbientColor, const idVec3 &highLightColor, const char *envMap ) = 0;
+
+	virtual void			SetAtmosphereFog( bool enable, const idVec3 &color, float distHalf, float heightHalf, float heightOffset ) = 0;
+
+	virtual void			SetSunLight( bool enable, const idVec3 &dirToSun, const idVec3 &color, float ambientScale, bool shadows ) = 0;
+
+	virtual void			SetViewSkin( const idDeclSkin *skin ) = 0;
+
+	struct etqwAtmospherePost_t {
+		const idMaterial *	sunMaterial;
+		idVec2				wind;
+		idVec3				tint;
+		float				saturation;
+		float				contrast;
+		idVec4				glareParms;
+		idVec4				glareBases;
+		idImage *			skyGradient;
+		idVec3				minSpecShadowColor;
+		idVec3				minSpecAmbientColor;
+		idVec3				smokeLow, smokeHigh;
+		idVec3				skyOrigin;
+		float				fogStart;
+		float				fogEnd;
+		idImage *			environmentCube;
+	};
+	virtual void			SetAtmospherePost( const etqwAtmospherePost_t *post ) = 0;
+	virtual idImage *		EtqwSkyGradient( const char *name ) = 0;
+	virtual idImage *		EtqwEnvironmentCube( const char *name ) = 0;
+
 	// the render output can be cropped down to a subset of the real screen, as
 	// for save-game reviews and split-screen multiplayer.  Users of the renderer
 	// will not know the actual pixel size of the area they are rendering to
@@ -278,6 +319,8 @@ public:
 	// texture filter / mipmapping / repeat won't be modified by the upload
 	// returns false if the image wasn't found
 	virtual bool			UploadImage( const char *imageName, const byte *data, int width, int height ) = 0;
+	virtual bool			UploadImageFile( const char *imageName, const char *fileName ) = 0;
+	virtual bool			UpdateImage( const char *imageName, const byte *data, int width, int height ) = 0;
 };
 
 extern idRenderSystem *			renderSystem;

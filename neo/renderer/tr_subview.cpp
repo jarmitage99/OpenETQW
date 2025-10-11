@@ -30,6 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "renderer/tr_local.h"
 
+static idCVar r_showSubviews( "r_showSubviews", "0", CVAR_RENDERER | CVAR_BOOL, "print the materials that generate subviews" );
+
 typedef struct {
 	idVec3		origin;
 	idMat3		axis;
@@ -598,6 +600,9 @@ bool R_GenerateSubViews( void ) {
 
 		if ( R_GenerateSurfaceSubview( drawSurf ) ) {
 			subviews = true;
+			if ( r_showSubviews.GetBool() ) {
+				common->Printf( "SUBVIEW %s\n", shader->GetName() );
+			}
 		}
 	}
 

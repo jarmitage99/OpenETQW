@@ -91,6 +91,13 @@ void RB_DrawElementsWithCounters( const srfTriangles_t *tri ) {
 		}
 	}
 
+	const viewEntity_t *space = backEnd.drawSpace ? backEnd.drawSpace : backEnd.currentSpace;
+	const int dither = space ? space->etqwDither : 0;
+
+	if ( dither ) {
+		RB_ETQW_SetDither( dither );
+	}
+
 	if ( tri->indexCache && r_useIndexBuffers.GetBool() ) {
 		qglDrawElements( GL_TRIANGLES,
 						r_singleTriangle.GetBool() ? 3 : tri->numIndexes,
@@ -105,6 +112,10 @@ void RB_DrawElementsWithCounters( const srfTriangles_t *tri ) {
 						r_singleTriangle.GetBool() ? 3 : tri->numIndexes,
 						GL_INDEX_TYPE,
 						tri->indexes );
+	}
+
+	if ( dither ) {
+		RB_ETQW_SetDither( 0 );
 	}
 }
 
@@ -254,16 +265,12 @@ void RB_RenderDrawSurfListWithFunction( drawSurf_t **drawSurfs, int numDrawSurfs
 		}
 
 		// change the scissor if needed
-		if ( r_useScissor.GetBool() && !backEnd.currentScissor.Equals( drawSurf->scissorRect ) ) {
-			backEnd.currentScissor = drawSurf->scissorRect;
-			qglScissor( backEnd.viewDef->viewport.x1 + backEnd.currentScissor.x1,
-				backEnd.viewDef->viewport.y1 + backEnd.currentScissor.y1,
-				backEnd.currentScissor.x2 + 1 - backEnd.currentScissor.x1,
-				backEnd.currentScissor.y2 + 1 - backEnd.currentScissor.y1 );
-		}
+		RB_SetScissor( drawSurf->scissorRect, false );
 
 		// render it
+		backEnd.drawSpace = drawSurf->space;
 		triFunc_( drawSurf );
+		backEnd.drawSpace = NULL;
 
 		if ( drawSurf->space->weaponDepthHack || drawSurf->space->modelDepthHack != 0.0f ) {
 			RB_LeaveDepthHack();
@@ -299,16 +306,12 @@ void RB_RenderDrawSurfChainWithFunction( const drawSurf_t *drawSurfs,
 		}
 
 		// change the scissor if needed
-		if ( r_useScissor.GetBool() && !backEnd.currentScissor.Equals( drawSurf->scissorRect ) ) {
-			backEnd.currentScissor = drawSurf->scissorRect;
-			qglScissor( backEnd.viewDef->viewport.x1 + backEnd.currentScissor.x1,
-				backEnd.viewDef->viewport.y1 + backEnd.currentScissor.y1,
-				backEnd.currentScissor.x2 + 1 - backEnd.currentScissor.x1,
-				backEnd.currentScissor.y2 + 1 - backEnd.currentScissor.y1 );
-		}
+		RB_SetScissor( drawSurf->scissorRect, false );
 
 		// render it
+		backEnd.drawSpace = drawSurf->space;
 		triFunc_( drawSurf );
+		backEnd.drawSpace = NULL;
 
 		if ( drawSurf->space->weaponDepthHack || drawSurf->space->modelDepthHack != 0.0f ) {
 			RB_LeaveDepthHack();
@@ -584,7 +587,12 @@ void RB_BeginDrawingView (void) {
 		// some cards may have 7 bit stencil buffers, so don't assume this
 		// should be 128
 		qglClearStencil( 1<<(glConfig.stencilBits-1) );
-		qglClear( GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT );
+		if ( RB_DepthOnlyPrepass() ) {
+			qglClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+			qglClear( GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT | GL_COLOR_BUFFER_BIT );
+		} else {
+			qglClear( GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT );
+		}
 		qglEnable( GL_DEPTH_TEST );
 	} else {
 		qglDisable( GL_DEPTH_TEST );
@@ -723,13 +731,7 @@ void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void (*DrawInterac
 	}
 
 	// change the scissor if needed
-	if ( r_useScissor.GetBool() && !backEnd.currentScissor.Equals( surf->scissorRect ) ) {
-		backEnd.currentScissor = surf->scissorRect;
-		qglScissor( backEnd.viewDef->viewport.x1 + backEnd.currentScissor.x1,
-			backEnd.viewDef->viewport.y1 + backEnd.currentScissor.y1,
-			backEnd.currentScissor.x2 + 1 - backEnd.currentScissor.x1,
-			backEnd.currentScissor.y2 + 1 - backEnd.currentScissor.y1 );
-	}
+	RB_SetScissor( surf->scissorRect, false );
 
 	// hack depth range if needed
 	if ( surf->space->weaponDepthHack ) {
@@ -775,6 +777,7 @@ void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void (*DrawInterac
 		inter.bumpImage = NULL;
 		inter.specularImage = NULL;
 		inter.diffuseImage = NULL;
+		inter.detailStage = NULL;
 		inter.diffuseColor[0] = inter.diffuseColor[1] = inter.diffuseColor[2] = inter.diffuseColor[3] = 0;
 		inter.specularColor[0] = inter.specularColor[1] = inter.specularColor[2] = inter.specularColor[3] = 0;
 
@@ -782,9 +785,9 @@ void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void (*DrawInterac
 
 		// backEnd.lightScale is calculated so that lightColor[] will never exceed
 		// tr.backEndRendererMaxLight
-		lightColor[0] = backEnd.lightScale * lightRegs[ lightStage->color.registers[0] ];
-		lightColor[1] = backEnd.lightScale * lightRegs[ lightStage->color.registers[1] ];
-		lightColor[2] = backEnd.lightScale * lightRegs[ lightStage->color.registers[2] ];
+		lightColor[0] = backEnd.lightScale * vLight->etqwFade * lightRegs[ lightStage->color.registers[0] ];
+		lightColor[1] = backEnd.lightScale * vLight->etqwFade * lightRegs[ lightStage->color.registers[1] ];
+		lightColor[2] = backEnd.lightScale * vLight->etqwFade * lightRegs[ lightStage->color.registers[2] ];
 		lightColor[3] = lightRegs[ lightStage->color.registers[3] ];
 
 		// go through the individual stages
@@ -806,6 +809,12 @@ void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void (*DrawInterac
 					inter.diffuseImage = NULL;
 					inter.specularImage = NULL;
 					R_SetDrawInteraction( surfaceStage, surfaceRegs, &inter.bumpImage, inter.bumpMatrix, NULL );
+					inter.detailStage = surfaceStage->etqwBumpDetail != NULL && r_etqwDetailMaps.GetBool() ? surfaceStage : NULL;
+					if ( inter.detailStage != NULL ) {
+						for ( int k = 0; k < 4; k++ ) {
+							inter.detailMult[k] = surfaceRegs[ surfaceStage->etqwDetailMult[k] ];
+						}
+					}
 					break;
 				}
 				case SL_DIFFUSE: {
@@ -834,7 +843,7 @@ void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void (*DrawInterac
 						RB_SubmittInteraction( &inter, DrawInteraction );
 					}
 // jmarshall - add no specular support(great for fill lighting).
-					if ( !allowNoSpecular || !vLight->lightDef->parms.noSpecular )
+					if ( !allowNoSpecular || !vLight->noSpecular )
 					{
 						R_SetDrawInteraction( surfaceStage, surfaceRegs, &inter.specularImage,
 												inter.specularMatrix, inter.specularColor.ToFloatPtr() );

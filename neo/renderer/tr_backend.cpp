@@ -456,6 +456,9 @@ static void	RB_SetBuffer( const void *data ) {
 			qglClearColor( 0.4f, 0.0f, 0.25f, 1.0f );
 		}
 		qglClear( GL_COLOR_BUFFER_BIT );
+	} else if ( backEnd.atmo.atmosphereFog ) {
+		qglClearColor( backEnd.atmo.atmosphereFogColor.x, backEnd.atmo.atmosphereFogColor.y, backEnd.atmo.atmosphereFogColor.z, 1.0f );
+		qglClear( GL_COLOR_BUFFER_BIT );
 	}
 }
 
@@ -526,6 +529,7 @@ RB_SwapBuffers
 
 =============
 */
+
 const void	RB_SwapBuffers( const void *data ) {
 	// texture swapping test
 	if ( r_showImages.GetInteger() != 0 ) {
@@ -650,6 +654,8 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 	}
 
 	backEndStartTime = Sys_Milliseconds();
+	const double preciseStart = Sys_MillisecondsPrecise();
+	RB_GPUTime( "frame" );
 
 	// needed for editor rendering
 	RB_SetDefaultGLState();
@@ -693,8 +699,11 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 	backEnd.glState.tmu[0].current2DMap = -1;
 
 	// stop rendering on this thread
+	RB_GPUTime_EndFrame();
+
 	backEndFinishTime = Sys_Milliseconds();
 	backEnd.pc.msec = backEndFinishTime - backEndStartTime;
+	R_StatAddBackMsec( Sys_MillisecondsPrecise() - preciseStart );
 
 	if ( r_debugRenderToTexture.GetInteger() == 1 ) {
 		common->Printf( "3d: %i, 2d: %i, SetBuf: %i, SwpBuf: %i, CpyRenders: %i, CpyFrameBuf: %i\n", c_draw3d, c_draw2d, c_setBuffers, c_swapBuffers, c_copyRenders, backEnd.c_copyFrameBuffer );

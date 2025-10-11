@@ -90,7 +90,7 @@ idCVar r_znear( "r_znear", "3", CVAR_RENDERER | CVAR_FLOAT, "near Z clip plane d
 
 idCVar r_ignoreGLErrors( "r_ignoreGLErrors", "1", CVAR_RENDERER | CVAR_BOOL, "ignore GL errors" );
 idCVar r_finish( "r_finish", "0", CVAR_RENDERER | CVAR_BOOL, "force a call to glFinish() every frame" );
-idCVar r_swapInterval( "r_swapInterval", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "changes the GL swap interval" );
+idCVar r_swapInterval( "r_swapInterval", "-1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "changes the GL swap interval: 0 no vsync, 1 vsync, -1 adaptive vsync (late frames tear instead of waiting a whole refresh)" );
 
 idCVar r_gamma( "r_gamma", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "changes gamma tables", 0.5f, 3.0f );
 idCVar r_brightness( "r_brightness", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "changes gamma tables", 0.5f, 2.0f );
@@ -147,7 +147,6 @@ idCVar r_skipGuiShaders( "r_skipGuiShaders", "0", CVAR_RENDERER | CVAR_INTEGER, 
 idCVar r_skipParticles( "r_skipParticles", "0", CVAR_RENDERER | CVAR_INTEGER, "1 = skip all particle systems", 0, 1, idCmdSystem::ArgCompletion_Integer<0,1> );
 idCVar r_subviewOnly( "r_subviewOnly", "0", CVAR_RENDERER | CVAR_BOOL, "1 = don't render main view, allowing subviews to be debugged" );
 idCVar r_shadows( "r_shadows", "1", CVAR_RENDERER | CVAR_BOOL  | CVAR_ARCHIVE, "enable shadows" );
-idCVar r_testARBProgram( "r_testARBProgram", "0", CVAR_RENDERER | CVAR_BOOL, "experiment with vertex/fragment programs" );
 idCVar r_testGamma( "r_testGamma", "0", CVAR_RENDERER | CVAR_FLOAT, "if > 0 draw a grid pattern to test gamma levels", 0, 195 );
 idCVar r_testGammaBias( "r_testGammaBias", "0", CVAR_RENDERER | CVAR_FLOAT, "if > 0 draw a grid pattern to test gamma levels" );
 idCVar r_testStepGamma( "r_testStepGamma", "0", CVAR_RENDERER | CVAR_FLOAT, "if > 0 draw a grid pattern to test gamma levels" );
@@ -240,6 +239,10 @@ idCVar r_scaleMenusTo43( "r_scaleMenusTo43", "1", CVAR_RENDERER | CVAR_ARCHIVE |
 // DG: the fscking patent has finally expired
 idCVar r_useCarmacksReverse( "r_useCarmacksReverse", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "Use Z-Fail (Carmack's Reverse) when rendering shadows" );
 idCVar r_useStencilOpSeparate( "r_useStencilOpSeparate", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "Use glStencilOpSeparate() (if available) when rendering shadows" );
+idCVar r_useAtmosphereFog( "r_useAtmosphereFog", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "draw the ETQW atmosphere fog" );
+idCVar r_atmosphereFogSkyDistance( "r_atmosphereFogSkyDistance", "100000", CVAR_RENDERER | CVAR_FLOAT, "surfaces further away than this are the sky and not fogged" );
+idCVar r_useMaxVisDist( "r_useMaxVisDist", "1", CVAR_RENDERER | CVAR_BOOL, "cull entities beyond their maxVisDist (ETQW)" );
+idCVar r_maxVisDistScale( "r_maxVisDistScale", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "scales the maxVisDist of entities" );
 idCVar r_screenshotFormat("r_screenshotFormat", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "Screenshot format. 0 = TGA (default), 1 = BMP, 2 = PNG, 3 = JPG");
 idCVar r_screenshotJpgQuality("r_screenshotJpgQuality", "75", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "Screenshot quality for JPG images (1-100). Lower value means smaller file but worse quality");
 idCVar r_screenshotPngCompression("r_screenshotPngCompression", "3", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "Compression level when using PNG screenshots (0-9). Higher levels generate smaller files, but take noticeably longer");
@@ -381,6 +384,29 @@ bool R_CheckExtension( const char *name ) {
 
 	common->Printf( "...using %s\n", name );
 	return true;
+}
+
+etqwGLExtensions_t etqwGL;
+
+void R_ETQW_CheckExtensions( void ) {
+	memset( &etqwGL, 0, sizeof( etqwGL ) );
+	etqwGL.GenFramebuffers = ( void ( APIENTRY * )( GLsizei, GLuint * ) )GLimp_ExtensionPointer( "glGenFramebuffers" );
+	etqwGL.DeleteFramebuffers = ( void ( APIENTRY * )( GLsizei, const GLuint * ) )GLimp_ExtensionPointer( "glDeleteFramebuffers" );
+	etqwGL.BindFramebuffer = ( void ( APIENTRY * )( GLenum, GLuint ) )GLimp_ExtensionPointer( "glBindFramebuffer" );
+	etqwGL.FramebufferTexture2D = ( void ( APIENTRY * )( GLenum, GLenum, GLenum, GLuint, GLint ) )GLimp_ExtensionPointer( "glFramebufferTexture2D" );
+	etqwGL.CheckFramebufferStatus = ( GLenum ( APIENTRY * )( GLenum ) )GLimp_ExtensionPointer( "glCheckFramebufferStatus" );
+	etqwGL.framebuffers = etqwGL.GenFramebuffers && etqwGL.DeleteFramebuffers && etqwGL.BindFramebuffer && etqwGL.FramebufferTexture2D && etqwGL.CheckFramebufferStatus;
+	common->Printf( etqwGL.framebuffers ? "...using framebuffer objects\n" : "X..framebuffer objects not found: no sun shadow maps, no half resolution smoke\n" );
+
+	etqwGL.BlendFuncSeparate = ( void ( APIENTRY * )( GLenum, GLenum, GLenum, GLenum ) )GLimp_ExtensionPointer( "glBlendFuncSeparate" );
+
+	if ( strstr( glConfig.extensions_string, "GL_ARB_timer_query" ) ) {
+		etqwGL.GenQueries = ( void ( APIENTRY * )( GLsizei, GLuint * ) )GLimp_ExtensionPointer( "glGenQueriesARB" );
+		etqwGL.QueryCounter = ( void ( APIENTRY * )( GLuint, GLenum ) )GLimp_ExtensionPointer( "glQueryCounter" );
+		etqwGL.GetQueryObjectiv = ( void ( APIENTRY * )( GLuint, GLenum, GLint * ) )GLimp_ExtensionPointer( "glGetQueryObjectivARB" );
+		etqwGL.GetQueryObjectui64v = ( void ( APIENTRY * )( GLuint, GLenum, etqwGLuint64_t * ) )GLimp_ExtensionPointer( "glGetQueryObjectui64v" );
+		etqwGL.timerQueries = etqwGL.GenQueries && etqwGL.QueryCounter && etqwGL.GetQueryObjectiv && etqwGL.GetQueryObjectui64v;
+	}
 }
 
 /*
@@ -589,6 +615,8 @@ static void R_CheckPortableExtensions( void ) {
 			common->Printf( "X..GL_ARB_debug_output not found\n" );
 		}
 	}
+
+	R_ETQW_CheckExtensions();
 }
 
 
@@ -647,6 +675,10 @@ vidmode_t r_vidModes[] = {
 };
 // DG: made this an enum so even stupid compilers accept it as array length below
 enum {	s_numVidModes = sizeof( r_vidModes ) / sizeof( r_vidModes[0] ) };
+
+int R_NumVideoModes( void ) {
+	return s_numVidModes;
+}
 
 bool R_GetModeInfo( int *width, int *height, int mode ) {
 	vidmode_t	*vm;
@@ -845,6 +877,10 @@ void R_InitOpenGL( void ) {
 	if ( glConfig.maxTextureSize <= 0 ) {
 		glConfig.maxTextureSize = 256;
 	}
+
+	temp = 0;
+	qglGetIntegerv( GL_MAX_SAMPLES, &temp );
+	glConfig.maxSamples = temp;
 
 	glConfig.isInitialized = true;
 
@@ -1423,6 +1459,8 @@ If ref == NULL, session->updateScreen will be used
 ==================
 */
 void idRenderSystemLocal::TakeScreenshot( int width, int height, const char *fileName, int blends, renderView_t *ref ) {
+	idScopedRenderSync sync;
+
 	byte		*buffer, *swapBuffer;
 	int			i, j;
 
@@ -1831,6 +1869,8 @@ Saves out env/<basename>_amb_ft.tga, etc
 ==================
 */
 void R_MakeAmbientMap_f( const idCmdArgs &args ) {
+	idScopedRenderSync sync;
+
 	idStr fullname;
 	const char	*baseName;
 	int			i;
@@ -2077,6 +2117,8 @@ R_VidRestart_f
 =================
 */
 void R_VidRestart_f( const idCmdArgs &args ) {
+	R_SMP_Shutdown();
+
 	int	err;
 
 	// if OpenGL isn't started, do nothing
@@ -2149,6 +2191,11 @@ void R_VidRestart_f( const idCmdArgs &args ) {
 	// make sure the defered frees are actually freed
 	R_ToggleSmpFrame();
 	R_ToggleSmpFrame();
+
+	R_ETQW_SunShadowShutdown();
+	R_ETQW_PostShutdown();
+	R_ETQW_SmokeShutdown();
+	R_ETQW_PurgeStuffBuffers();
 
 	// free the vertex caches so they will be regenerated again
 	vertexCache.PurgeAll();
@@ -2271,12 +2318,52 @@ void R_InitCvars( void ) {
 	// update latched cvars here
 }
 
+static void R_PrintMaterial_f( const idCmdArgs &args ) {
+	if ( args.Argc() < 2 ) {
+		common->Printf( "usage: printMaterialStages <material>\n" );
+		return;
+	}
+	const idMaterial *mat = declManager->FindMaterial( args.Argv( 1 ), false );
+	if ( !mat ) {
+		common->Printf( "material '%s' not found\n", args.Argv( 1 ) );
+		return;
+	}
+	common->Printf( "%s: sort %.2f coverage %d defaulted %d stages %d flags surf %x contents %x\n", mat->GetName(), mat->GetSort(),
+		(int)mat->Coverage(), mat->TestMaterialFlag( MF_DEFAULTED ), mat->GetNumStages(), mat->GetSurfaceFlags(), mat->GetContentFlags() );
+	for ( int i = 0; i < mat->GetNumStages(); i++ ) {
+		const shaderStage_t *s = mat->GetStage( i );
+		common->Printf( "  stage %d: lighting %d image %s drawState %x vertexColor %d alphaTest %d newStage %d textureMatrix %d\n", i, (int)s->lighting,
+			s->texture.image ? s->texture.image->imgName.c_str() : "-", s->drawStateBits, (int)s->vertexColor, s->hasAlphaTest, s->newStage != NULL, s->texture.hasMatrix );
+		if ( s->newStage ) {
+			for ( int j = 0; j < s->newStage->numFragmentProgramImages; j++ ) {
+				common->Printf( "    fragment image %d: %s\n", j, s->newStage->fragmentProgramImages[j] ? s->newStage->fragmentProgramImages[j]->imgName.c_str() : "-" );
+			}
+			for ( float time = 0.0f; time < 0.3f; time += 0.25f ) {
+				viewDef_t view;
+				memset( &view, 0, sizeof( view ) );
+				view.floatTime = time;
+				float entityParms[MAX_ENTITY_SHADER_PARMS] = { 1.0f, 1.0f, 1.0f, 1.0f };
+				idList<float> regs;
+				regs.SetNum( Max( mat->GetNumRegisters(), 1 ) );
+				mat->EvaluateRegisters( regs.Ptr(), entityParms, &view, NULL );
+				for ( int j = 0; j < s->newStage->numVertexParms; j++ ) {
+					common->Printf( "    vertex parm %d at %.2f s: %.3f %.3f %.3f %.3f\n", j, time, regs[ s->newStage->vertexParms[j][0] ], regs[ s->newStage->vertexParms[j][1] ],
+						regs[ s->newStage->vertexParms[j][2] ], regs[ s->newStage->vertexParms[j][3] ] );
+				}
+			}
+		}
+	}
+}
+
 /*
 =================
 R_InitCommands
 =================
 */
+void R_MegaTextureDump_f( const idCmdArgs &args );
+
 void R_InitCommands( void ) {
+	cmdSystem->AddCommand( "megaTextureDump", R_MegaTextureDump_f, CMD_FL_RENDERER, "decodes a level of an ETQW .mega file into a TGA" );
 	cmdSystem->AddCommand( "MakeMegaTexture", idMegaTexture::MakeMegaTexture_f, CMD_FL_RENDERER|CMD_FL_CHEAT, "processes giant images" );
 	cmdSystem->AddCommand( "sizeUp", R_SizeUp_f, CMD_FL_RENDERER, "makes the rendered view larger" );
 	cmdSystem->AddCommand( "sizeDown", R_SizeDown_f, CMD_FL_RENDERER, "makes the rendered view smaller" );
@@ -2299,6 +2386,7 @@ void R_InitCommands( void ) {
 	cmdSystem->AddCommand( "vid_restart", R_VidRestart_f, CMD_FL_RENDERER, "restarts renderSystem" );
 	cmdSystem->AddCommand( "listRenderEntityDefs", R_ListRenderEntityDefs_f, CMD_FL_RENDERER, "lists the entity defs" );
 	cmdSystem->AddCommand( "listRenderLightDefs", R_ListRenderLightDefs_f, CMD_FL_RENDERER, "lists the light defs" );
+	cmdSystem->AddCommand( "printMaterialStages", R_PrintMaterial_f, CMD_FL_RENDERER, "prints how a material was parsed", idCmdSystem::ArgCompletion_Decl<DECL_MATERIAL> );
 	cmdSystem->AddCommand( "listModes", R_ListModes_f, CMD_FL_RENDERER, "lists all video modes" );
 	cmdSystem->AddCommand( "reloadSurface", R_ReloadSurface_f, CMD_FL_RENDERER, "reloads the decl and images for selected surface" );
 }
@@ -2322,6 +2410,24 @@ void idRenderSystemLocal::Clear( void ) {
 	backEndRendererHasVertexPrograms = false;
 	backEndRendererMaxLight = 1.0f;
 	ambientLightVector.Zero();
+	ambientCubeDirs.Clear();
+	ambientCubeFill.Zero();
+	ambientCubeColors.Clear();
+	ambientCubeScale = 1.0f;
+	ambientCubeBrightness = 1.0f;
+	atmosphereFog = false;
+	atmosphereFogColor.Zero();
+	atmosphereFogDistHalf = 0.0f;
+	atmosphereFogHeightHalf = 0.0f;
+	atmosphereFogHeightOffset = 0.0f;
+	atmospherePostValid = false;
+	memset( &atmospherePost, 0, sizeof( atmospherePost ) );
+	sunValid = false;
+	viewSkin = NULL;
+	sunShadows = false;
+	sunDirection.Set( 0.0f, 0.0f, 1.0f );
+	sunColor.Zero();
+	sunAmbientScale = 0.0f;
 	sortOffset = 0;
 	worlds.Clear();
 	primaryWorld = NULL;
@@ -2397,11 +2503,20 @@ idRenderSystemLocal::Shutdown
 ===============
 */
 void idRenderSystemLocal::Shutdown( void ) {
+	R_SMP_Shutdown();
+
 	common->Printf( "idRenderSystem::Shutdown()\n" );
 
 	common->SetRefreshOnPrint( false ); // without a renderer there's nothing to refresh
 
-	R_DoneFreeType( );
+	R_ShutdownFonts();
+
+	R_EtqwMegaClip_Clear();
+	R_ETQW_ClearAmbientCubes();
+	R_MOC_Shutdown();
+	R_ETQW_SunShadowShutdown();
+	R_ETQW_PostShutdown();
+	R_ETQW_SmokeShutdown();
 
 	if ( glConfig.isInitialized ) {
 		globalImages->PurgeAllImages();
@@ -2437,6 +2552,10 @@ idRenderSystemLocal::BeginLevelLoad
 ========================
 */
 void idRenderSystemLocal::BeginLevelLoad( void ) {
+	R_SMP_TakeContext();
+
+	R_ETQW_ClearAmbientCubes();
+
 	renderModelManager->BeginLevelLoad();
 	globalImages->BeginLevelLoad();
 }
@@ -2498,6 +2617,12 @@ idRenderSystemLocal::ShutdownOpenGL
 ========================
 */
 void idRenderSystemLocal::ShutdownOpenGL( void ) {
+	R_SMP_Shutdown();
+
+
+	R_ETQW_SunShadowShutdown();
+	R_ETQW_PostShutdown();
+	R_ETQW_SmokeShutdown();
 
 	R_ShutdownFrameData();
 

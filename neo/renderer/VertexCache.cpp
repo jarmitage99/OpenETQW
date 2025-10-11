@@ -172,8 +172,11 @@ void idVertexCache::Init() {
 	freeStaticHeaders.next = freeStaticHeaders.prev = &freeStaticHeaders;
 	staticHeaders.next = staticHeaders.prev = &staticHeaders;
 	freeDynamicHeaders.next = freeDynamicHeaders.prev = &freeDynamicHeaders;
-	dynamicHeaders.next = dynamicHeaders.prev = &dynamicHeaders;
+	for ( int i = 0; i < NUM_VERTEX_FRAMES; i++ ) {
+		dynamicHeaders[i].next = dynamicHeaders[i].prev = &dynamicHeaders[i];
+	}
 	deferredFreeList.next = deferredFreeList.prev = &deferredFreeList;
+	deferredFreeListOld.next = deferredFreeListOld.prev = &deferredFreeListOld;
 
 	// set up the dynamic frame memory
 	frameBytes = FRAME_MEMORY_BYTES;
@@ -188,7 +191,9 @@ void idVertexCache::Init() {
 		// unlink these from the static list, so they won't ever get purged
 		tempBuffers[i]->next->prev = tempBuffers[i]->prev;
 		tempBuffers[i]->prev->next = tempBuffers[i]->next;
+		tempStaging[i] = (byte *)malloc( frameBytes );
 	}
+	tempStaged = false;
 	Mem_Free( junk );
 
 	EndFrame();
@@ -216,6 +221,10 @@ idVertexCache::Shutdown
 void idVertexCache::Shutdown() {
 //	PurgeAll();	// !@#: also purge the temp buffers
 
+	for ( int i = 0; i < NUM_VERTEX_FRAMES; i++ ) {
+		free( tempStaging[i] );
+		tempStaging[i] = NULL;
+	}
 	headerAllocator.Shutdown();
 }
 
@@ -244,7 +253,8 @@ void idVertexCache::Alloc( void *data, int size, vertCache_t **buffer, bool inde
 			block->next->prev = block;
 			block->prev->next = block;
 
-			if( !virtualMemory ) {
+			block->vbo = 0;
+			if( !virtualMemory && R_ThreadOwnsGLContext() ) {
 				qglGenBuffersARB( 1, & block->vbo );
 			}
 		}
@@ -281,7 +291,23 @@ void idVertexCache::Alloc( void *data, int size, vertCache_t **buffer, bool inde
 	block->indexBuffer = indexBuffer;
 
 	// copy the data
-	if ( block->vbo ) {
+	if ( !virtualMemory && !R_ThreadOwnsGLContext() ) {
+		void *copy = malloc( size );
+		SIMDProcessor->Memcpy( copy, data, size );
+		const bool stream = allocatingTempBuffer;
+		R_RunOnGLThread( [block, copy, size, indexBuffer, stream]() {
+			if ( !block->vbo ) {
+				qglGenBuffersARB( 1, &block->vbo );
+			}
+			const GLenum target = indexBuffer ? GL_ELEMENT_ARRAY_BUFFER_ARB : GL_ARRAY_BUFFER_ARB;
+			qglBindBufferARB( target, block->vbo );
+			qglBufferDataARB( target, (GLsizeiptrARB)size, copy, stream ? GL_STREAM_DRAW_ARB : GL_STATIC_DRAW_ARB );
+			free( copy );
+		} );
+	} else if ( !virtualMemory ) {
+		if ( !block->vbo ) {
+			qglGenBuffersARB( 1, &block->vbo );
+		}
 		if ( indexBuffer ) {
 			qglBindBufferARB( GL_ELEMENT_ARRAY_BUFFER_ARB, block->vbo );
 			qglBufferDataARB( GL_ELEMENT_ARRAY_BUFFER_ARB, (GLsizeiptrARB)size, data, GL_STATIC_DRAW_ARB );
@@ -401,8 +427,8 @@ vertCache_t	*idVertexCache::AllocFrameTemp( void *data, int size ) {
 	block = freeDynamicHeaders.next;
 	block->next->prev = block->prev;
 	block->prev->next = block->next;
-	block->next = dynamicHeaders.next;
-	block->prev = &dynamicHeaders;
+	block->next = dynamicHeaders[listNum].next;
+	block->prev = &dynamicHeaders[listNum];
 	block->next->prev = block;
 	block->prev->next = block;
 
@@ -419,9 +445,13 @@ vertCache_t	*idVertexCache::AllocFrameTemp( void *data, int size ) {
 	block->virtMem = tempBuffers[listNum]->virtMem;
 	block->vbo = tempBuffers[listNum]->vbo;
 
-	if ( block->vbo ) {
+	if ( block->vbo && !R_ThreadOwnsGLContext() ) {
+		SIMDProcessor->Memcpy( tempStaging[listNum] + block->offset, data, size );
+		tempStaged = true;
+	} else if ( block->vbo ) {
 		qglBindBufferARB( GL_ARRAY_BUFFER_ARB, block->vbo );
 		qglBufferSubDataARB( GL_ARRAY_BUFFER_ARB, block->offset, (GLsizeiptrARB)size, data );
+		SIMDProcessor->Memcpy( tempStaging[listNum] + block->offset, data, size );
 	} else {
 		SIMDProcessor->Memcpy( (byte *)block->virtMem + block->offset, data, size );
 	}
@@ -464,7 +494,7 @@ void idVertexCache::EndFrame() {
 	}
 #endif
 
-	if( !virtualMemory ) {
+	if( !virtualMemory && R_ThreadOwnsGLContext() ) {
 		// unbind vertex buffers so normal virtual memory will be used in case
 		// r_useVertexBuffers / r_useIndexBuffers
 		qglBindBufferARB( GL_ARRAY_BUFFER_ARB, 0 );
@@ -480,21 +510,41 @@ void idVertexCache::EndFrame() {
 	dynamicCountThisFrame = 0;
 	tempOverflow = false;
 
-	// free all the deferred free headers
-	while( deferredFreeList.next != &deferredFreeList ) {
-		ActuallyFree( deferredFreeList.next );
+	while( deferredFreeListOld.next != &deferredFreeListOld ) {
+		ActuallyFree( deferredFreeListOld.next );
+	}
+	if ( deferredFreeList.next != &deferredFreeList ) {
+		deferredFreeListOld.next = deferredFreeList.next;
+		deferredFreeListOld.prev = deferredFreeList.prev;
+		deferredFreeListOld.next->prev = &deferredFreeListOld;
+		deferredFreeListOld.prev->next = &deferredFreeListOld;
+		deferredFreeList.next = deferredFreeList.prev = &deferredFreeList;
 	}
 
-	// free all the frame temp headers
-	vertCache_t	*block = dynamicHeaders.next;
-	if ( block != &dynamicHeaders ) {
+	vertCache_t	&dyn = dynamicHeaders[listNum];
+	vertCache_t	*block = dyn.next;
+	if ( block != &dyn ) {
 		block->prev = &freeDynamicHeaders;
-		dynamicHeaders.prev->next = freeDynamicHeaders.next;
-		freeDynamicHeaders.next->prev = dynamicHeaders.prev;
+		dyn.prev->next = freeDynamicHeaders.next;
+		freeDynamicHeaders.next->prev = dyn.prev;
 		freeDynamicHeaders.next = block;
 
-		dynamicHeaders.next = dynamicHeaders.prev = &dynamicHeaders;
+		dyn.next = dyn.prev = &dyn;
 	}
+}
+
+void idVertexCache::EndFrontEnd() {
+	if ( !tempStaged ) {
+		return;
+	}
+	tempStaged = false;
+	const GLuint vbo = tempBuffers[listNum]->vbo;
+	const byte *staging = tempStaging[listNum];
+	const int bytes = dynamicAllocThisFrame;
+	R_RunOnGLThread( [vbo, staging, bytes]() {
+		qglBindBufferARB( GL_ARRAY_BUFFER_ARB, vbo );
+		qglBufferSubDataARB( GL_ARRAY_BUFFER_ARB, 0, (GLsizeiptrARB)bytes, staging );
+	} );
 }
 
 /*

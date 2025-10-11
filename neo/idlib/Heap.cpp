@@ -31,6 +31,10 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "idlib/Heap.h"
 
+#ifdef __linux__
+#include <malloc.h>
+#endif
+
 #ifndef USE_LIBC_MALLOC
 	#define USE_LIBC_MALLOC		0
 #endif
@@ -371,6 +375,8 @@ dword idHeap::Msize( void *p ) {
 #if USE_LIBC_MALLOC
 	#ifdef _WIN32
 		return _msize( p );
+	#elif defined( __linux__ )
+		return malloc_usable_size( p );
 	#else
 		return 0;
 	#endif

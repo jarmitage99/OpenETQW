@@ -178,28 +178,20 @@ void R_ShowColoredScreenRect( const idScreenRect &rect, int colorIndex ) {
 	}
 }
 
-/*
-====================
-R_ToggleSmpFrame
-====================
-*/
 void R_ToggleSmpFrame( void ) {
-	R_FreeDeferredTriSurfs( frameData );
-
-	// clear frame-temporary data
-	frameData_t		*frame;
-	frameMemoryBlock_t	*block;
-
 	// update the highwater mark
 	R_CountFrameData();
 
-	frame = frameData;
+	smpFrame++;
+	frameData = smpFrameData[ smpFrame & 1 ];
+
+	R_FreeDeferredTriSurfs( frameData );
 
 	// reset the memory allocation to the first block
-	frame->alloc = frame->memory;
+	frameData->alloc = frameData->memory;
 
 	// clear all the blocks
-	for ( block = frame->memory ; block ; block = block->next ) {
+	for ( frameMemoryBlock_t *block = frameData->memory ; block ; block = block->next ) {
 		block->used = 0;
 	}
 
@@ -211,29 +203,30 @@ void R_ToggleSmpFrame( void ) {
 
 #define	MEMORY_BLOCK_SIZE	0x100000
 
+frameData_t	*smpFrameData[2];
+int			smpFrame;
+
 /*
 =====================
 R_ShutdownFrameData
 =====================
 */
 void R_ShutdownFrameData( void ) {
-	frameData_t *frame;
-	frameMemoryBlock_t *block;
-
-	// free any current data
-	frame = frameData;
-	if ( !frame ) {
-		return;
+	for ( int i = 0; i < 2; i++ ) {
+		frameData_t *frame = smpFrameData[i];
+		if ( !frame ) {
+			continue;
+		}
+		R_FreeDeferredTriSurfs( frame );
+		frameMemoryBlock_t *nextBlock;
+		for ( frameMemoryBlock_t *block = frame->memory ; block ; block = nextBlock ) {
+			nextBlock = block->next;
+			Mem_Free( block );
+		}
+		delete frame->glWork;
+		Mem_Free( frame );
+		smpFrameData[i] = NULL;
 	}
-
-	R_FreeDeferredTriSurfs( frame );
-
-	frameMemoryBlock_t *nextBlock;
-	for ( block = frame->memory ; block ; block = nextBlock ) {
-		nextBlock = block->next;
-		Mem_Free( block );
-	}
-	Mem_Free( frame );
 	frameData = NULL;
 }
 
@@ -243,24 +236,26 @@ R_InitFrameData
 =====================
 */
 void R_InitFrameData( void ) {
-	int size;
-	frameData_t *frame;
-	frameMemoryBlock_t *block;
-
 	R_ShutdownFrameData();
 
-	frameData = (frameData_t *)Mem_ClearedAlloc( sizeof( *frameData ));
-	frame = frameData;
-	size = MEMORY_BLOCK_SIZE;
-	block = (frameMemoryBlock_t *)Mem_Alloc( size + sizeof( *block ) );
-	if ( !block ) {
-		common->FatalError( "R_InitFrameData: Mem_Alloc() failed" );
+	for ( int i = 0; i < 2; i++ ) {
+		frameData_t *frame = (frameData_t *)Mem_ClearedAlloc( sizeof( *frame ) );
+		const int size = MEMORY_BLOCK_SIZE;
+		frameMemoryBlock_t *block = (frameMemoryBlock_t *)Mem_Alloc( size + sizeof( *block ) );
+		if ( !block ) {
+			common->FatalError( "R_InitFrameData: Mem_Alloc() failed" );
+		}
+		block->size = size;
+		block->used = 0;
+		block->next = NULL;
+		frame->memory = block;
+		frame->alloc = block;
+		frame->memoryHighwater = 0;
+		frame->glWork = new idList< std::function<void()> >;
+		smpFrameData[i] = frame;
 	}
-	block->size = size;
-	block->used = 0;
-	block->next = NULL;
-	frame->memory = block;
-	frame->memoryHighwater = 0;
+	smpFrame = 0;
+	frameData = smpFrameData[0];
 
 	R_ToggleSmpFrame();
 }
@@ -1082,6 +1077,54 @@ static void R_SortDrawSurfs( void ) {
 
 
 
+
+idCVar r_showHitches( "r_showHitches", "0", CVAR_RENDERER | CVAR_FLOAT, "print the front end steps slower than this many msec, and the view entities slower than half of it (0 = off)" );
+
+static idCVar r_showFrontEndTimes( "r_showFrontEndTimes", "0", CVAR_RENDERER | CVAR_BOOL, "print the average time of the front end steps every 60 frames" );
+static double	feLast;
+static double	feTotal[16];
+static const char *feNames[16];
+static int		feFrames;
+static int		feLastFrame;
+
+static void R_FrontEndTime( int step, const char *name ) {
+	if ( tr.viewDef->isSubview ) {
+		return;
+	}
+	const double now = Sys_MillisecondsPrecise();
+	if ( step >= 0 && r_showHitches.GetFloat() > 0.0f && now - feLast > r_showHitches.GetFloat() ) {
+		common->Printf( "SLOW front end step %s: %.1f msec\n", name, now - feLast );
+	}
+	if ( !r_showFrontEndTimes.GetBool() ) {
+		feLast = now;
+		return;
+	}
+	if ( step >= 0 ) {
+		feTotal[step] += now - feLast;
+		feNames[step] = name;
+	} else if ( feLastFrame != tr.frameCount ) {
+		feLastFrame = tr.frameCount;
+		if ( ++feFrames == 60 ) {
+			idStr line = "front end:";
+			double sum = 0.0;
+			for ( int i = 0; i < 16; i++ ) {
+				if ( feNames[i] ) {
+					line += va( " %s %.2f", feNames[i], feTotal[i] / feFrames );
+					sum += feTotal[i];
+				}
+				feTotal[i] = 0.0;
+			}
+			static double lastFrameTime;
+			const double frameTime = ( now - lastFrameTime ) / feFrames;
+			lastFrameTime = now;
+			common->Printf( "%s = %.2f msec, waited for the back end %.2f, frame %.2f\n", line.c_str(), sum / feFrames, r_smpWaitMsec / feFrames, frameTime );
+			r_smpWaitMsec = 0.0;
+			feFrames = 0;
+		}
+	}
+	feLast = now;
+}
+
 /*
 ================
 R_RenderView
@@ -1093,6 +1136,8 @@ Parms will typically be allocated with R_FrameAlloc
 ================
 */
 void R_RenderView( viewDef_t *parms ) {
+	r_statViews += 1.0;
+
 	viewDef_t		*oldView;
 
 	if ( parms->renderView.width <= 0 || parms->renderView.height <= 0 ) {
@@ -1118,28 +1163,54 @@ void R_RenderView( viewDef_t *parms ) {
 	// we need to set the projection matrix before doing
 	// portal-to-screen scissor box calculations
 	R_SetupProjection( tr.viewDef );
+	R_FrontEndTime( -1, NULL );
+
+	R_ETQW_SetupViewParms( tr.viewDef );
 
 	// identify all the visible portalAreas, and the entityDefs and
 	// lightDefs that are in them and pass culling.
 	static_cast<idRenderWorldLocal *>(parms->renderWorld)->FindViewLightsAndEntities();
+	R_FrontEndTime( 0, "portals" );
+
+	R_ETQW_FilterViewLights();
+	R_FrontEndTime( 1, "filter" );
+
+	R_MOC_CullView();
+	R_FrontEndTime( 2, "moc" );
+
+	R_ETQW_AddStuff();
+	R_FrontEndTime( 3, "stuff" );
 
 	// constrain the view frustum to the view lights and entities
 	R_ConstrainViewFrustum();
+	R_FrontEndTime( 4, "constrain" );
 
 	// make sure that interactions exist for all light / entity combinations
 	// that are visible
 	// add any pre-generated light shadows, and calculate the light shader values
 	R_AddLightSurfaces();
+	R_FrontEndTime( 5, "lights" );
 
 	// adds ambient surfaces and create any necessary interaction surfaces to add to the light
 	// lists
 	R_AddModelSurfaces();
+	R_FrontEndTime( 6, "models" );
+
+	R_ETQW_SetupSunShadows();
+	R_FrontEndTime( 7, "sun" );
+
+	if ( tr.viewDef->etqwMegaBase ) {
+		R_EtqwMegaClip_FrontEnd( tr.viewDef, tr.viewDef->etqwMegaBase );
+	}
+	R_FrontEndTime( 8, "mega" );
 
 	// any viewLight that didn't have visible surfaces can have it's shadows removed
 	R_RemoveUnecessaryViewLights();
+	R_FrontEndTime( 9, "unneeded" );
 
 	// sort all the ambient surfaces for translucency ordering
 	R_SortDrawSurfs();
+	R_FrontEndTime( 10, "sort" );
 
 	// generate any subviews (mirrors, cameras, etc) before adding this view
 	if ( R_GenerateSubViews() ) {
