@@ -220,19 +220,18 @@ ID_INLINE void idScriptVariable<type, etype, returnType>::Unlink( void ) {
 	data = NULL;
 }
 
+bool Script_IsUntypedObject( const idScriptObject &obj );
+
 template<class type, etype_t etype, class returnType>
 ID_INLINE void idScriptVariable<type, etype, returnType>::LinkTo( idScriptObject &obj, const char *name ) {
 	data = ( type * )obj.GetVariable( name, etype );
-	if ( !data ) {
+	if ( !data && !Script_IsUntypedObject( obj ) ) {
 		gameError( "Missing '%s' field in script object '%s'", name, obj.GetTypeName() );
 	}
 }
 
 template<class type, etype_t etype, class returnType>
 ID_INLINE idScriptVariable<type, etype, returnType> &idScriptVariable<type, etype, returnType>::operator=( const returnType &value ) {
-	// check if we attempt to access the object before it's been linked
-	assert( data );
-
 	// make sure we don't crash if we don't have a pointer
 	if ( data ) {
 		*data = ( type )value;
@@ -242,9 +241,6 @@ ID_INLINE idScriptVariable<type, etype, returnType> &idScriptVariable<type, etyp
 
 template<class type, etype_t etype, class returnType>
 ID_INLINE idScriptVariable<type, etype, returnType>::operator returnType() const {
-	// check if we attempt to access the object before it's been linked
-	assert( data );
-
 	// make sure we don't crash if we don't have a pointer
 	if ( data ) {
 		return ( const returnType )*data;

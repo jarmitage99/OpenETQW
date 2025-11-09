@@ -965,7 +965,7 @@ bool idScriptObject::SetType( const char *typeName ) {
 	if ( newtype != type ) {
 		Free();
 		if ( !newtype ) {
-			gameLocal.Warning( "idScriptObject::SetType: Unknown type '%s'", typeName );
+			gameLocal.DPrintf( "idScriptObject::SetType: Unknown type '%s'\n", typeName );
 			return false;
 		}
 
@@ -2220,4 +2220,8 @@ void idProgram::ReturnEntity( idEntity *ent ) {
 	} else {
 		*returnDef->value.entityNumberPtr = 0;
 	}
+}
+
+bool Script_IsUntypedObject( const idScriptObject &obj ) {
+	return obj.GetTypeDef() == NULL || obj.GetTypeDef() == &type_object;
 }
