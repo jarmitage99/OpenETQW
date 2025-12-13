@@ -312,6 +312,7 @@ public:
 	void					SetBlocked( bool b );
 	bool					IsBlocked( void );
 	idEntity *				GetActivator( void ) const;
+	moverState_t			EtqwMoverState( void ) const { return moverState; }
 
 	virtual void			WriteToSnapshot( idBitMsgDelta &msg ) const;
 	virtual void			ReadFromSnapshot( const idBitMsgDelta &msg );
@@ -396,6 +397,8 @@ public:
 	void					Close( void );
 	void					Open( void );
 	void					SetCompanion( idDoor *door );
+
+	bool					AllowsFaction( idEntity *other ) const;
 
 private:
 	float					triggersize;

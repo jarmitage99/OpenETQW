@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Fx.h"
 
 #include "Moveable.h"
+#include "etqw/ui/UiMain.h"
 
 /*
 ===============================================================================
@@ -321,6 +322,7 @@ void idMoveable::Killed( idEntity *inflictor, idEntity *attacker, int damage, co
 		}
 	}
 
+	Etqw_UIFreeSurfaceGuis( this );
 	if ( renderEntity.gui[ 0 ] ) {
 		renderEntity.gui[ 0 ] = NULL;
 	}

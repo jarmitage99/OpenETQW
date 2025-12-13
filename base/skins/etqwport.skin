@@ -1,0 +1,5 @@
+skin etqwport/scope_sight
+{
+	models/scopes/mask_binoculars	etqwport/scope_lens
+	models/scopes/scope				etqwport/scope_body
+}

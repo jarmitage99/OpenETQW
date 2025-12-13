@@ -30,6 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "gamesys/SysCvar.h"
 #include "script/Script_Thread.h"
 #include "Player.h"
+#include "etqw/EtqwEntities.h"
+#include "etqw/EtqwVehicle.h"
 
 #include "Mover.h"
 
@@ -2297,7 +2299,13 @@ void idMover_Binary::Spawn( void ) {
 		kv = spawnArgs.MatchPrefix( "buddy", kv );
 	}
 
-	spawnArgs.GetString( "team", "", &temp );
+	temp = spawnArgs.GetString( "group", "" );
+	if ( !*temp ) {
+		spawnArgs.GetString( "team", "", &temp );
+		if ( !idStr::Icmp( temp, "gdf" ) || !idStr::Icmp( temp, "strogg" ) ) {
+			temp = "";
+		}
+	}
 	team = temp;
 
 	if ( !team.Length() ) {
@@ -3224,14 +3232,20 @@ void idDoor::Spawn( void ) {
 	float		time;
 	float		speed;
 
+	idVec3 moveDelta;
+	const bool hasMoveDelta = spawnArgs.GetVector( "move_delta", "0 0 0", moveDelta );
+
 	// get the direction to move
-	if ( !spawnArgs.GetFloat( "movedir", "0", dir ) ) {
-		// no movedir, so angle defines movement direction and not orientation,
-		// a la oldschool Quake
-		SetAngles( ang_zero );
-		spawnArgs.GetFloat( "angle", "0", dir );
+	movedir.Zero();
+	if ( !hasMoveDelta ) {
+		if ( !spawnArgs.GetFloat( "movedir", "0", dir ) ) {
+			// no movedir, so angle defines movement direction and not orientation,
+			// a la oldschool Quake
+			SetAngles( ang_zero );
+			spawnArgs.GetFloat( "angle", "0", dir );
+		}
+		GetMovedir( dir, movedir );
 	}
-	GetMovedir( dir, movedir );
 
 	// default speed of 400
 	spawnArgs.GetFloat( "speed", "400", speed );
@@ -3267,12 +3281,16 @@ void idDoor::Spawn( void ) {
 	pos1 = GetPhysics()->GetOrigin();
 
 	// calculate second position
-	abs_movedir[0] = idMath::Fabs( movedir[ 0 ] );
-	abs_movedir[1] = idMath::Fabs( movedir[ 1 ] );
-	abs_movedir[2] = idMath::Fabs( movedir[ 2 ] );
-	size = GetPhysics()->GetAbsBounds()[1] - GetPhysics()->GetAbsBounds()[0];
-	distance = ( abs_movedir * size ) - lip;
-	pos2 = pos1 + distance * movedir;
+	if ( hasMoveDelta ) {
+		pos2 = pos1 + ( spawnArgs.GetBool( "move_absolute" ) ? moveDelta : moveDelta * GetPhysics()->GetAxis() );
+	} else {
+		abs_movedir[0] = idMath::Fabs( movedir[ 0 ] );
+		abs_movedir[1] = idMath::Fabs( movedir[ 1 ] );
+		abs_movedir[2] = idMath::Fabs( movedir[ 2 ] );
+		size = GetPhysics()->GetAbsBounds()[1] - GetPhysics()->GetAbsBounds()[0];
+		distance = ( abs_movedir * size ) - lip;
+		pos2 = pos1 + distance * movedir;
+	}
 
 	// if "start_open", reverse position 1 and 2
 	if ( start_open ) {
@@ -3792,6 +3810,30 @@ void idDoor::Event_PartBlocked( idEntity *blockingEntity ) {
 	}
 }
 
+bool idDoor::AllowsFaction( idEntity *other ) const {
+	if ( !other ) {
+		return true;
+	}
+	const char *otherTeam;
+	if ( other->IsType( idPlayer::Type ) ) {
+		otherTeam = other->spawnArgs.GetString( "etqw_team" );
+	} else if ( other->IsType( etqwVehicle::Type ) ) {
+		otherTeam = static_cast<etqwVehicle *>( other )->GetTeam();
+	} else {
+		return true;
+	}
+	for ( const idEntity *part = GetTeamMaster() ? GetTeamMaster() : this; part; part = part->GetNextTeamEntity() ) {
+		const char *faction = part->spawnArgs.GetString( "team", "" );
+		if ( !idStr::Icmp( faction, "gdf" ) || !idStr::Icmp( faction, "strogg" ) ) {
+			return !idStr::Icmp( faction, otherTeam );
+		}
+		if ( !GetTeamMaster() ) {
+			break;
+		}
+	}
+	return true;
+}
+
 /*
 ================
 idDoor::Event_Touch
@@ -3807,7 +3849,7 @@ void idDoor::Event_Touch( idEntity *other, trace_t *trace ) {
 	}
 
 	if ( trigger && trace->c.id == trigger->GetId() ) {
-		if ( !IsNoTouch() && !IsLocked() && GetMoverState() != MOVER_1TO2 ) {
+		if ( !IsNoTouch() && !IsLocked() && GetMoverState() != MOVER_1TO2 && AllowsFaction( other ) ) {
 			Use( this, other );
 		}
 	} else if ( sndTrigger && trace->c.id == sndTrigger->GetId() ) {

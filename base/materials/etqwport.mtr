@@ -1,0 +1,84 @@
+material lights/etqwport_sun
+{
+	lightFalloffImage	_white
+	{
+		map			_white
+		colored
+		zeroClamp
+	}
+}
+
+material lights/etqwport_ambient
+{
+	ambientLight
+	lightFalloffImage	_white
+	{
+		map			_white
+		colored
+		zeroClamp
+	}
+}
+
+material etqwport/scope_lens
+{
+	translucent
+	sort decal
+	{
+		blend	filter
+		map		_white
+		red		0.81
+		green	0.98
+		blue	1
+	}
+}
+
+material etqwport/scope_body
+{
+	sort nearest
+	{
+		blend	gl_one, gl_zero
+		map		_black
+	}
+}
+
+_whiteVertexColor
+{
+	sort gui
+	{
+		blend	blend
+		map		_white
+		vertexColor
+	}
+}
+
+_etqwGlyphCache
+{
+	sort gui
+	{
+		blend	blend
+		map		_etqwGlyphCacheImage
+		vertexColor
+		clamp
+		nearest
+	}
+}
+
+guis/assets/scrollbarv
+{
+	sort gui
+	{
+		blend	blend
+		map		_white
+		color	0.15, 0.15, 0.15, 1
+	}
+}
+
+guis/assets/scrollbar_thumb
+{
+	sort gui
+	{
+		blend	blend
+		map		_white
+		color	0.5, 0.5, 0.5, 1
+	}
+}

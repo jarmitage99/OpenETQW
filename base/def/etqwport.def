@@ -1,0 +1,50 @@
+entityDef player_etqw_base {
+	"inherit"			"player_edf"
+	"spawnclass"		"idPlayer"
+	"scriptobject"		"player"
+	"hud"				"guis/mphud.gui"
+	"mphud"				"guis/mphud.gui"
+	"health"			"100"
+	"maxhealth"			"100"
+	"armor"				"0"
+	"fov"				"90"
+	"bone_hips"			"Hips"
+	"bone_chest"		"Spine2"
+	"bone_head"			"Neck"
+	"bone_leftEye"		"eye_left"
+	"bone_rightEye"		"eye_right"
+	"head_joint"		"Head"
+	"blink_min"			"2.5"
+	"blink_max"			"8.0"
+	"mass"				"100"
+	"ragdoll"			""
+	"snd_footstep"		""
+}
+
+entityDef player_etqw_gdf {
+	"inherit"			"player_etqw_base"
+	"model"				"models/players/gdf/soldier"
+	"etqw_team"			"gdf"
+	"etqw_default_class"	"soldier"
+}
+
+entityDef player_etqw_strogg {
+	"inherit"			"player_etqw_base"
+	"model"				"models/players/strogg/aggressor"
+	"etqw_team"			"strogg"
+	"etqw_default_class"	"aggressor"
+}
+
+entityDef damage_suicide {
+	"damage"			"999"
+	"noGod"				"1"
+	"noArmor"			"1"
+}
+
+entityDef ammo_types {
+	"ammo_none"			"0"
+}
+
+entityDef ammo_names {
+	"ammo_none"			"none"
+}
