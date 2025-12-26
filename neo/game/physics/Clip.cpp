@@ -858,6 +858,15 @@ int idClip::EntitiesTouchingBounds( const idBounds &bounds, int contentMask, idE
 	return entCount;
 }
 
+static bool IsEtqwOwner( const idEntity *ent, const idEntity *other ) {
+	for ( int i = 0; i < ent->etqwOwners.Num(); i++ ) {
+		if ( ent->etqwOwners[i].GetEntity() == other ) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /*
 ====================
 idClip::GetTraceClipModels
@@ -901,6 +910,12 @@ int idClip::GetTraceClipModels( const idBounds &bounds, int contentMask, const i
 			} else if ( cm->owner == passOwner ) {
 				clipModelList[i] = NULL;		// don't clip against other missiles from same owner
 			}
+		}
+		if ( clipModelList[i] != NULL && cm->entity != NULL && ( IsEtqwOwner( passEntity, cm->entity ) || IsEtqwOwner( cm->entity, passEntity ) ) ) {
+			clipModelList[i] = NULL;
+		}
+		if ( clipModelList[i] != NULL && cm->entity != NULL && ( !cm->entity->etqwCanCollideWithTeam || !passEntity->etqwCanCollideWithTeam ) && cm->entity->etqwGameTeam != NULL && cm->entity->etqwGameTeam == passEntity->etqwGameTeam ) {
+			clipModelList[i] = NULL;
 		}
 	}
 

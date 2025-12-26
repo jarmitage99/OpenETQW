@@ -208,6 +208,19 @@ typedef struct {
 
 class idPlayer : public idActor {
 public:
+	idDict					etqwAmmo;
+	idList< idEntityPtr< idEntity > >	etqwEntityBin;
+	int						etqwInvulnerableEndTime;
+	int						etqwKilledTime;
+	bool					etqwWantSpawn;
+	bool					etqwReviving;
+	idEntityPtr< idEntity >	etqwCrosshairEntity;
+	float					etqwCrosshairDistance;
+	idVec3					etqwCrosshairEndPos;
+	int						etqwCrosshairStartTime;
+	int						etqwCrosshairUseTime;
+	int						etqwCrosshairUpdateTime;
+
 	enum {
 		EVENT_IMPULSE = idEntity::EVENT_MAXEVENTS,
 		EVENT_EXIT_TELEPORTER,
@@ -350,6 +363,16 @@ public:
 	void					SetupWeaponEntity( void );
 	void					SelectInitialSpawnPoint( idVec3 &origin, idAngles &angles );
 	void					SpawnFromSpawnSpot( void );
+	bool					IsInLimbo( void ) const { return forceRespawn; }
+	void					EtqwUpdateCombatModel( void );
+	bool					IsEtqwDead( void ) const { return health <= 0 && !forceRespawn && !spectating; }
+	bool					EtqwWantRespawn( void ) const { return ( forceRespawn || etqwWantSpawn ) && !spectating; }
+	void					EtqwForceRespawn( bool noBody );
+	void					EtqwRevive( idPlayer* other, float healthScale );
+	int						EtqwCurrentWeapon( void ) const { return currentWeapon; }
+	int						EtqwIdealWeapon( void ) const { return idealWeapon; }
+	void					EtqwRespawnLoadout( void );
+	void					EtqwUpdateForDisguise( void );
 	void					SpawnToPoint( const idVec3	&spawn_origin, const idAngles &spawn_angles );
 	void					SetClipModel( void );	// spectator mode uses a different bbox size
 

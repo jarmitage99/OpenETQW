@@ -35,6 +35,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "WorldSpawn.h"
 
 #include "Actor.h"
+#include "Player.h"
+#include "etqw/EtqwPlayer.h"
 
 
 /***********************************************************************
@@ -640,11 +642,11 @@ void idActor::FinishSetup( void ) {
 
 	// setup script object
 	if ( spawnArgs.GetString( "scriptobject", NULL, &scriptObjectName ) ) {
-		if ( !scriptObject.SetType( scriptObjectName ) ) {
-			gameLocal.Error( "Script object '%s' not found on entity '%s'.", scriptObjectName, name.c_str() );
+		if ( scriptObject.SetType( scriptObjectName ) ) {
+			ConstructScriptObject();
+		} else {
+			gameLocal.DPrintf( "Script object '%s' not found on entity '%s'.\n", scriptObjectName, name.c_str() );
 		}
-
-		ConstructScriptObject();
 	}
 
 	SetupBody();
@@ -1247,9 +1249,14 @@ Can be overridden by subclasses when a thread doesn't need to be allocated.
 idThread *idActor::ConstructScriptObject( void ) {
 	const function_t *constructor;
 
-	// make sure we have a scriptObject
 	if ( !scriptObject.HasObject() ) {
-		gameLocal.Error( "No scriptobject set on '%s'.  Check the '%s' entityDef.", name.c_str(), GetEntityDefName() );
+		if ( !scriptThread ) {
+			scriptThread = new idThread();
+			scriptThread->ManualDelete();
+			scriptThread->ManualControl();
+			scriptThread->SetThreadName( name.c_str() );
+		}
+		return scriptThread;
 	}
 
 	if ( !scriptThread ) {
@@ -1284,6 +1291,10 @@ idActor::GetScriptFunction
 */
 const function_t *idActor::GetScriptFunction( const char *funcname ) {
 	const function_t *func;
+
+	if ( !scriptObject.HasObject() ) {
+		return NULL;
+	}
 
 	func = scriptObject.GetFunction( funcname );
 	if ( !func ) {
@@ -1321,6 +1332,9 @@ void idActor::SetState( const char *statename ) {
 	const function_t *newState;
 
 	newState = GetScriptFunction( statename );
+	if ( !newState ) {
+		return;
+	}
 	SetState( newState );
 }
 
@@ -1894,6 +1908,10 @@ idActor::SetAnimState
 void idActor::SetAnimState( int channel, const char *statename, int blendFrames ) {
 	const function_t *func;
 
+	if ( !scriptObject.HasObject() ) {
+		return;
+	}
+
 	func = scriptObject.GetFunction( statename );
 	if ( !func ) {
 		assert( 0 );
@@ -2405,6 +2423,9 @@ void idActor::PlayFootStepSound( void ) {
 	const idMaterial *material;
 
 	if ( !GetPhysics()->HasGroundContacts() ) {
+		return;
+	}
+	if ( IsType( idPlayer::Type ) && Etqw_PlayerFootstepsDisabled( static_cast< idPlayer * >( this ) ) ) {
 		return;
 	}
 

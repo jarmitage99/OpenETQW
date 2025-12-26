@@ -60,6 +60,12 @@ typedef enum {
 
 #define	MAXTOUCH					32
 
+enum proneResult_t {
+	PR_FAILED				= BIT( 0 ),
+	PR_BREAK				= BIT( 1 ),
+	PR_NOGROUND				= BIT( 2 )
+};
+
 typedef struct playerPState_s {
 	idVec3					origin;
 	idVec3					velocity;
@@ -77,12 +83,16 @@ public:
 	CLASS_PROTOTYPE( idPhysics_Player );
 
 							idPhysics_Player( void );
+							~idPhysics_Player( void );
+
+	enum proneTimes_t { PT_STAND_TO_PRONE, PT_CROUCH_TO_PRONE, PT_PRONE_TO_CROUCH, PT_PRONE_TO_STAND, PT_MAX };
+	enum vehiclePushResult_t { VPUSH_OK, VPUSH_BLOCKED };
 
 	void					Save( idSaveGame *savefile ) const;
 	void					Restore( idRestoreGame *savefile );
 
 							// initialisation
-	void					SetSpeed( const float newWalkSpeed, const float newCrouchSpeed );
+	void					SetSpeed( const float newWalkSpeedFwd, const float newWalkSpeedBack, const float newWalkSpeedSide, const float newCrouchSpeed, const float newProneSpeed );
 	void					SetMaxStepHeight( const float newMaxStepHeight );
 	float					GetMaxStepHeight( void ) const;
 	void					SetMaxJumpHeight( const float newMaxJumpHeight );
@@ -97,8 +107,26 @@ public:
 	bool					HasSteppedUp( void ) const;
 	float					GetStepUp( void ) const;
 	bool					IsCrouching( void ) const;
+	bool					IsProne( void ) const;
 	bool					OnLadder( void ) const;
+	float					GetLeanOffset( void ) const { return leanOffset; }
+	int						GetProneChangeEndTime( void ) const { return proneChangeEndTime; }
+	void					SetProneTime( proneTimes_t proneTime, int valueMS ) { proneTimes[ proneTime ] = valueMS; }
+	int						GetProneTime( proneTimes_t proneTime ) const { return proneTimes[ proneTime ]; }
+	const idVec3 &			GetGroundNormal( void ) const { return groundTrace.c.normal; }
+	bool					IsGrounded( void ) const { return groundPlane; }
+	bool					TryProne( void );
+	bool					LeaveProne( bool crouch );
+	void					ResetProne( void );
+	int						ProneCheck( const idVec3 &startOrg, const idAngles &angles, float *offset = NULL, idVec3 *modelOffset = NULL );
+	const idVec3 &			GetProneOffset( void ) const { return proneModelOffset; }
 	const idVec3 &			PlayerGetOrigin( void ) const;	// != GetOrigin
+	int						VehiclePush( bool stuck, float timeDelta, idVec3 &move, idClipModel *pusher, int pushCount );
+	void					SetContents( int contents, int id = -1 );
+	void					UnlinkClip( void );
+	void					LinkClip( void );
+	void					DisableClip( void );
+	void					EnableClip( void );
 
 public:	// common physics interface
 	bool					Evaluate( int timeStepMSec, int endTimeMSec );
@@ -138,8 +166,11 @@ private:
 	playerPState_t			saved;
 
 	// properties
-	float					walkSpeed;
+	float					walkSpeedFwd;
+	float					walkSpeedBack;
+	float					walkSpeedSide;
 	float					crouchSpeed;
+	float					proneSpeed;
 	float					maxStepHeight;
 	float					maxJumpHeight;
 	int						debugLevel;				// if set, diagnostic output will be printed
@@ -169,8 +200,19 @@ private:
 	waterLevel_t			waterLevel;
 	int						waterType;
 
+	int						proneChangeEndTime;
+	int						proneTimes[ PT_MAX ];
+	float					proneOffset;
+	idClipModel *			proneLegsClipModel;
+	idClipModel *			shotClipModel;
+	int						shotContents;
+	idVec3					proneModelOffset;
+	float					leanFraction;
+	float					leanOffset;
+
 private:
 	float					CmdScale( const usercmd_t &cmd ) const;
+	idVec2					CalcDesiredWalkMove( const usercmd_t &cmd ) const;
 	void					Accelerate( const idVec3 &wishdir, const float wishspeed, const float accel );
 	bool					SlideMove( bool gravity, bool stepUp, bool stepDown, bool push );
 	void					Friction( void );
@@ -186,12 +228,17 @@ private:
 	void					CorrectAllSolid( trace_t &trace, int contents );
 	void					CheckGround( void );
 	void					CheckDuck( void );
+	void					CheckLean( bool allow );
+	bool					CanProne( void );
+	void					EnterProne( void );
+	idVec3					GetProneLegsPos( const idVec3 &startOrg, const idAngles &angles ) const;
 	void					CheckLadder( void );
 	bool					CheckJump( void );
 	bool					CheckWaterJump( void );
 	void					SetWaterLevel( void );
 	void					DropTimers( void );
 	void					MovePlayer( int msec );
+	void					LinkShotClipModel( void );
 };
 
 #endif /* !__PHYSICS_PLAYER_H__ */

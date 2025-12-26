@@ -31,6 +31,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "Entity.h"
 
 #include "physics/Physics_Player.h"
+#include "Player.h"
+#include "etqw/EtqwPlayer.h"
 
 CLASS_DECLARATION( idPhysics_Actor, idPhysics_Player )
 END_CLASS
@@ -46,7 +48,7 @@ const float PM_AIRACCELERATE	= 1.0f;
 const float PM_WATERACCELERATE	= 4.0f;
 const float PM_FLYACCELERATE	= 8.0f;
 
-const float PM_FRICTION			= 6.0f;
+const float PM_FRICTION			= 4.0f;
 const float PM_AIRFRICTION		= 0.0f;
 const float PM_WATERFRICTION	= 1.0f;
 const float PM_FLYFRICTION		= 3.0f;
@@ -54,6 +56,7 @@ const float PM_NOCLIPFRICTION	= 12.0f;
 
 const float MIN_WALK_NORMAL		= 0.7f;		// can't walk on very steep slopes
 const float OVERCLIP			= 1.001f;
+const float ETQW_POWERSLIDE		= 0.09f;
 
 // movementFlags
 const int PMF_DUCKED			= 1;		// set when ducking
@@ -64,7 +67,17 @@ const int PMF_JUMP_HELD			= 16;		// set when jump button is held down
 const int PMF_TIME_LAND			= 32;		// movementTime is time before rejump
 const int PMF_TIME_KNOCKBACK	= 64;		// movementTime is an air-accelerate only time
 const int PMF_TIME_WATERJUMP	= 128;		// movementTime is waterjump
+const int PMF_PRONE				= 256;
+const int PMF_CROUCH_HELD		= 512;
 const int PMF_ALL_TIMES			= (PMF_TIME_WATERJUMP|PMF_TIME_LAND|PMF_TIME_KNOCKBACK);
+
+const float PM_LEANRATE			= 1.0f / 0.3f;
+const float PM_LEANMAX			= 21.0f;
+
+const idBounds	playerProneLegsBounds( idVec3( -13.5f, -13.5f, 0.0f ), idVec3( 13.5f, 13.5f, 10.4f ) );
+const float		playerProneLegOffset = -32.0f;
+const float		VEHICLE_PUSH_EPSILON = 0.5f;
+const idBounds	playerLeanOffsetBounds( idVec3( -8.0f, -8.0f, -7.0f ), idVec3( 8.0f, 8.0f, 4.0f ) );
 
 int c_pmove = 0;
 
@@ -114,6 +127,69 @@ float idPhysics_Player::CmdScale( const usercmd_t &cmd ) const {
 	return scale;
 }
 
+idVec2 idPhysics_Player::CalcDesiredWalkMove( const usercmd_t &cmd ) const {
+	idVec2 adjustedMove( 0.0f, 0.0f );
+
+	float maxMoveSpeedLimit;
+	idVec2 maxMoveAxis;
+	float maxMoveStrength = idMath::Fabs( ( float )cmd.forwardmove );
+	if ( cmd.forwardmove >= 0 ) {
+		maxMoveSpeedLimit = walkSpeedFwd;
+		maxMoveAxis.Set( 1.0f, 0.0f );
+	} else {
+		maxMoveSpeedLimit = walkSpeedBack;
+		maxMoveAxis.Set( -1.0f, 0.0f );
+	}
+
+	float minMoveSpeedLimit = walkSpeedSide;
+	idVec2 minMoveAxis;
+	float minMoveStrength = idMath::Fabs( ( float )cmd.rightmove );
+	if ( cmd.rightmove >= 0 ) {
+		minMoveAxis.Set( 0.0f, 1.0f );
+	} else {
+		minMoveAxis.Set( 0.0f, -1.0f );
+	}
+
+	if ( minMoveSpeedLimit > maxMoveSpeedLimit ) {
+		idSwap( minMoveSpeedLimit, maxMoveSpeedLimit );
+		idSwap( minMoveAxis, maxMoveAxis );
+		idSwap( minMoveStrength, maxMoveStrength );
+	}
+
+	float maxMoveSpeed = maxMoveSpeedLimit * maxMoveStrength / 127.0f;
+	float minMoveSpeed = minMoveSpeedLimit * minMoveStrength / 127.0f;
+
+	if ( maxMoveSpeedLimit < idMath::FLT_EPSILON || minMoveSpeedLimit < idMath::FLT_EPSILON ) {
+		return adjustedMove;
+	}
+	if ( maxMoveSpeed < idMath::FLT_EPSILON && minMoveSpeed < idMath::FLT_EPSILON ) {
+		return adjustedMove;
+	}
+
+	float maxMoveAdjusted;
+	float minMoveAdjusted;
+	if ( maxMoveStrength >= minMoveStrength ) {
+		float fullLengthScale = maxMoveSpeedLimit / maxMoveSpeed;
+		float fullLength = fullLengthScale * idMath::Sqrt( maxMoveSpeed * maxMoveSpeed + minMoveSpeed * minMoveSpeed );
+		maxMoveAdjusted = maxMoveSpeed * maxMoveSpeedLimit / fullLength;
+		minMoveAdjusted = minMoveSpeed * maxMoveSpeedLimit / fullLength;
+	} else {
+		float fullLengthScale = minMoveSpeedLimit / minMoveSpeed;
+		float fullLength = fullLengthScale * idMath::Sqrt( maxMoveSpeed * maxMoveSpeed + minMoveSpeed * minMoveSpeed );
+		float maxLength = minMoveSpeedLimit + ( maxMoveSpeedLimit - minMoveSpeedLimit ) * ( ( maxMoveSpeed * fullLengthScale ) / maxMoveSpeedLimit );
+		maxMoveAdjusted = maxMoveSpeed * maxLength / fullLength;
+		minMoveAdjusted = minMoveSpeed * maxLength / fullLength;
+	}
+
+	adjustedMove = maxMoveAdjusted * maxMoveAxis + minMoveAdjusted * minMoveAxis;
+
+	float absoluteMaxSpeed = Max3( walkSpeedFwd, walkSpeedBack, walkSpeedSide );
+	if ( absoluteMaxSpeed > idMath::FLT_EPSILON ) {
+		adjustedMove /= absoluteMaxSpeed;
+	}
+	return adjustedMove * playerSpeed;
+}
+
 /*
 ==============
 idPhysics_Player::Accelerate
@@ -157,6 +233,26 @@ void idPhysics_Player::Accelerate( const idVec3 &wishdir, const float wishspeed,
 #endif
 }
 
+static idVec3 Etqw_AdjustVertically( const idVec3 &normal, const idVec3 &in ) {
+	const idVec3 velocityPlane( in.y, -in.x, 0.0f );
+	idVec3 out = velocityPlane.Cross( normal );
+	if ( in * out < 0.0f ) {
+		out = -out;
+	}
+	idVec3 inDir = in;
+	const float inSpeed = inDir.Normalize();
+	const float hSpeed = out.Normalize();
+	const float angle = idMath::ACos( idMath::ClampFloat( -1.0f, 1.0f, inDir * out ) );
+	const float ratio = idMath::Pow( angle * 2.0f / idMath::PI, ETQW_POWERSLIDE );
+	out *= ratio * hSpeed + ( 1.0f - ratio ) * inSpeed;
+	if ( out.z >= 0.0f ) {
+		out.z *= OVERCLIP;
+	} else {
+		out.z /= OVERCLIP;
+	}
+	return out;
+}
+
 /*
 ==================
 idPhysics_Player::SlideMove
@@ -184,8 +280,11 @@ bool idPhysics_Player::SlideMove( bool gravity, bool stepUp, bool stepDown, bool
 		current.velocity = ( current.velocity + endVelocity ) * 0.5f;
 		primal_velocity = endVelocity;
 		if ( groundPlane ) {
-			// slide along the ground plane
-			current.velocity.ProjectOntoPlane( groundTrace.c.normal, OVERCLIP );
+			if ( groundTrace.c.normal.z >= MIN_WALK_NORMAL ) {
+				current.velocity = Etqw_AdjustVertically( groundTrace.c.normal, current.velocity );
+			} else {
+				current.velocity.ProjectOntoPlane( groundTrace.c.normal, OVERCLIP );
+			}
 		}
 	}
 	else {
@@ -214,6 +313,33 @@ bool idPhysics_Player::SlideMove( bool gravity, bool stepUp, bool stepDown, bool
 
 		// see if we can make it there
 		gameLocal.clip.Translation( trace, current.origin, end, clipModel, clipModel->GetAxis(), clipMask, self );
+
+		if ( IsProne() && trace.fraction > 0.0f ) {
+			float proneTraceOffset;
+			idVec3 proneTraceModelOffset = vec3_origin;
+			int proneResult = ProneCheck( trace.endpos, viewAngles, &proneTraceOffset, &proneTraceModelOffset );
+			if ( proneResult & PR_NOGROUND ) {
+				if ( groundPlane ) {
+					return true;
+				}
+				if ( !gameLocal.isClient ) {
+					Etqw_PlayerProneFailed( static_cast< idPlayer * >( self ) );
+					LeaveProne( false );
+				}
+			} else {
+				proneModelOffset = proneTraceModelOffset;
+				if ( proneResult & PR_BREAK ) {
+					if ( !gameLocal.isClient ) {
+						Etqw_PlayerProneFailed( static_cast< idPlayer * >( self ) );
+						LeaveProne( false );
+					}
+				} else if ( proneResult & PR_FAILED ) {
+					return true;
+				} else {
+					proneOffset = proneTraceOffset;
+				}
+			}
+		}
 
 		time_left -= time_left * trace.fraction;
 		current.origin = trace.endpos;
@@ -325,7 +451,12 @@ bool idPhysics_Player::SlideMove( bool gravity, bool stepUp, bool stepDown, bool
 		//
 		for ( i = 0; i < numplanes; i++ ) {
 			if ( ( trace.c.normal * planes[i] ) > 0.999f ) {
-				current.velocity += trace.c.normal;
+				if ( planes[i].z >= MIN_WALK_NORMAL ) {
+					current.velocity = Etqw_AdjustVertically( trace.c.normal, current.velocity );
+				} else {
+					current.velocity.ProjectOntoPlane( trace.c.normal, OVERCLIP );
+					current.velocity += trace.c.normal;
+				}
 				break;
 			}
 		}
@@ -346,13 +477,18 @@ bool idPhysics_Player::SlideMove( bool gravity, bool stepUp, bool stepDown, bool
 				continue;		// move doesn't interact with the plane
 			}
 
-			// slide along the plane
-			clipVelocity = current.velocity;
-			clipVelocity.ProjectOntoPlane( planes[i], OVERCLIP );
+			if ( planes[i].z >= MIN_WALK_NORMAL ) {
+				clipVelocity = Etqw_AdjustVertically( planes[i], current.velocity );
+				endClipVelocity = Etqw_AdjustVertically( planes[i], endVelocity );
+			} else {
+				// slide along the plane
+				clipVelocity = current.velocity;
+				clipVelocity.ProjectOntoPlane( planes[i], OVERCLIP );
 
-			// slide along the plane
-			endClipVelocity = endVelocity;
-			endClipVelocity.ProjectOntoPlane( planes[i], OVERCLIP );
+				// slide along the plane
+				endClipVelocity = endVelocity;
+				endClipVelocity.ProjectOntoPlane( planes[i], OVERCLIP );
+			}
 
 			// see if there is a second plane that the new move enters
 			for ( j = 0; j < numplanes; j++ ) {
@@ -363,9 +499,14 @@ bool idPhysics_Player::SlideMove( bool gravity, bool stepUp, bool stepDown, bool
 					continue;		// move doesn't interact with the plane
 				}
 
-				// try clipping the move to the plane
-				clipVelocity.ProjectOntoPlane( planes[j], OVERCLIP );
-				endClipVelocity.ProjectOntoPlane( planes[j], OVERCLIP );
+				if ( planes[j].z >= MIN_WALK_NORMAL ) {
+					clipVelocity = Etqw_AdjustVertically( planes[j], clipVelocity );
+					endClipVelocity = Etqw_AdjustVertically( planes[j], endClipVelocity );
+				} else {
+					// try clipping the move to the plane
+					clipVelocity.ProjectOntoPlane( planes[j], OVERCLIP );
+					endClipVelocity.ProjectOntoPlane( planes[j], OVERCLIP );
+				}
 
 				// see if it goes back into the first clip plane
 				if ( ( clipVelocity * planes[i] ) >= 0 ) {
@@ -648,10 +789,8 @@ void idPhysics_Player::WalkMove( void ) {
 	idVec3		wishvel;
 	idVec3		wishdir;
 	float		wishspeed;
-	float		scale;
 	float		accelerate;
-	idVec3		oldVelocity, vel;
-	float		oldVel, newVel;
+	idVec3		vel;
 
 	if ( waterLevel > WATERLEVEL_WAIST && ( viewForward * groundTrace.c.normal ) > 0.0f ) {
 		// begin swimming
@@ -672,23 +811,19 @@ void idPhysics_Player::WalkMove( void ) {
 
 	idPhysics_Player::Friction();
 
-	scale = idPhysics_Player::CmdScale( command );
-
 	// project moves down to flat plane
 	viewForward -= (viewForward * gravityNormal) * gravityNormal;
 	viewRight -= (viewRight * gravityNormal) * gravityNormal;
 
-	// project the forward and right directions onto the ground plane
-	viewForward.ProjectOntoPlane( groundTrace.c.normal, OVERCLIP );
-	viewRight.ProjectOntoPlane( groundTrace.c.normal, OVERCLIP );
-	//
+	viewForward = Etqw_AdjustVertically( groundTrace.c.normal, viewForward );
+	viewRight = Etqw_AdjustVertically( groundTrace.c.normal, viewRight );
 	viewForward.Normalize();
 	viewRight.Normalize();
 
-	wishvel = viewForward * command.forwardmove + viewRight * command.rightmove;
+	idVec2 adjustedMove = CalcDesiredWalkMove( command );
+	wishvel = viewForward * adjustedMove.x + viewRight * adjustedMove.y;
 	wishdir = wishvel;
 	wishspeed = wishdir.Normalize();
-	wishspeed *= scale;
 
 	// clamp the speed lower if wading or walking on the bottom
 	if ( waterLevel ) {
@@ -715,22 +850,7 @@ void idPhysics_Player::WalkMove( void ) {
 		current.velocity += gravityVector * frametime;
 	}
 
-	oldVelocity = current.velocity;
-
-	// slide along the ground plane
-	current.velocity.ProjectOntoPlane( groundTrace.c.normal, OVERCLIP );
-
-	// if not clipped into the opposite direction
-	if ( oldVelocity * current.velocity > 0.0f ) {
-		newVel = current.velocity.LengthSqr();
-		if ( newVel > 1.0f ) {
-			oldVel = oldVelocity.LengthSqr();
-			if ( oldVel > 1.0f ) {
-				// don't decrease velocity when going up or down a slope
-				current.velocity *= idMath::Sqrt( oldVel / newVel );
-			}
-		}
-	}
+	current.velocity = Etqw_AdjustVertically( groundTrace.c.normal, current.velocity );
 
 	// don't do anything if standing still
 	vel = current.velocity - (current.velocity * gravityNormal) * gravityNormal;
@@ -749,21 +869,10 @@ idPhysics_Player::DeadMove
 ==============
 */
 void idPhysics_Player::DeadMove( void ) {
-	float	forward;
-
-	if ( !walking ) {
-		return;
-	}
-
-	// extra friction
-	forward = current.velocity.Length();
-	forward -= 20;
-	if ( forward <= 0 ) {
-		current.velocity = vec3_origin;
-	}
-	else {
-		current.velocity.Normalize();
-		current.velocity *= forward;
+	if ( walking ) {
+		idPhysics_Player::WalkMove();
+	} else {
+		idPhysics_Player::AirMove();
 	}
 }
 
@@ -1075,13 +1184,23 @@ void idPhysics_Player::CheckDuck( void ) {
 	idBounds bounds;
 	float maxZ;
 
+	if ( proneChangeEndTime != 0 && gameLocal.time > proneChangeEndTime ) {
+		proneChangeEndTime = 0;
+	}
+
 	if ( current.movementType == PM_DEAD ) {
 		maxZ = pm_deadheight.GetFloat();
 	} else {
 		// stand up when up against a ladder
 		if ( command.upmove < 0 && !ladder ) {
-			// duck
-			current.movementFlags |= PMF_DUCKED;
+			if ( ( current.movementFlags & PMF_CROUCH_HELD ) == 0 ) {
+				if ( IsProne() ) {
+					LeaveProne( true );
+				} else {
+					current.movementFlags |= PMF_DUCKED;
+				}
+				current.movementFlags |= PMF_CROUCH_HELD;
+			}
 		} else {
 			// stand up if possible
 			if ( current.movementFlags & PMF_DUCKED ) {
@@ -1094,11 +1213,28 @@ void idPhysics_Player::CheckDuck( void ) {
 			}
 		}
 
+		if ( IsProne() && command.upmove > 0 ) {
+			if ( LeaveProne( false ) ) {
+				current.movementFlags |= PMF_JUMP_HELD;
+			}
+		}
+
+		if ( IsProne() && waterLevel >= WATERLEVEL_FEET ) {
+			LeaveProne( false );
+		}
+
 		if ( current.movementFlags & PMF_DUCKED ) {
 			playerSpeed = crouchSpeed;
 			maxZ = pm_crouchheight.GetFloat();
+		} else if ( current.movementFlags & PMF_PRONE ) {
+			playerSpeed = proneSpeed;
+			maxZ = pm_proneheight.GetFloat();
 		} else {
 			maxZ = pm_normalheight.GetFloat();
+		}
+
+		if ( gameLocal.time < proneChangeEndTime ) {
+			playerSpeed = 0.0f;
 		}
 	}
 	// if the clipModel height should change
@@ -1123,6 +1259,10 @@ void idPhysics_Player::CheckLadder( void ) {
 	idVec3		forward, start, end;
 	trace_t		trace;
 	float		tracedist;
+
+	if ( IsProne() ) {
+		return;
+	}
 
 	if ( current.movementTime ) {
 		return;
@@ -1192,7 +1332,7 @@ bool idPhysics_Player::CheckJump( void ) {
 	}
 
 	// don't jump if we can't stand up
-	if ( current.movementFlags & PMF_DUCKED ) {
+	if ( current.movementFlags & PMF_DUCKED || IsProne() || gameLocal.time < proneChangeEndTime ) {
 		return false;
 	}
 
@@ -1331,7 +1471,7 @@ void idPhysics_Player::MovePlayer( int msec ) {
 	frametime = framemsec * 0.001f;
 
 	// default speed
-	playerSpeed = walkSpeed;
+	playerSpeed = Max3( walkSpeedFwd, walkSpeedBack, walkSpeedSide );
 
 	// remove jumped and stepped up flag
 	current.movementFlags &= ~(PMF_JUMPED|PMF_STEPPED_UP|PMF_STEPPED_DOWN);
@@ -1340,6 +1480,9 @@ void idPhysics_Player::MovePlayer( int msec ) {
 	if ( command.upmove < 10 ) {
 		// not holding jump
 		current.movementFlags &= ~PMF_JUMP_HELD;
+	}
+	if ( command.upmove > -10 ) {
+		current.movementFlags &= ~PMF_CROUCH_HELD;
 	}
 
 	// if no movement at all
@@ -1391,6 +1534,8 @@ void idPhysics_Player::MovePlayer( int msec ) {
 
 	// handle timers
 	idPhysics_Player::DropTimers();
+
+	CheckLean( current.movementType == PM_NORMAL && !ladder && waterLevel <= WATERLEVEL_FEET && !( current.movementFlags & PMF_TIME_WATERJUMP ) );
 
 	// move
 	if ( current.movementType == PM_DEAD ) {
@@ -1481,6 +1626,257 @@ bool idPhysics_Player::IsCrouching( void ) const {
 	return ( ( current.movementFlags & PMF_DUCKED ) != 0 );
 }
 
+bool idPhysics_Player::IsProne( void ) const {
+	return ( ( current.movementFlags & PMF_PRONE ) != 0 );
+}
+
+idVec3 idPhysics_Player::GetProneLegsPos( const idVec3 &startOrg, const idAngles &angles ) const {
+	idVec3 forward = angles.ToForward();
+	forward.z = 0.0f;
+	forward.NormalizeFast();
+
+	idVec3 legs( startOrg );
+	legs.x += forward.x * playerProneLegOffset;
+	legs.y += forward.y * playerProneLegOffset;
+	legs.z += proneOffset;
+	return legs;
+}
+
+int idPhysics_Player::ProneCheck( const idVec3 &startOrg, const idAngles &angles, float *offset, idVec3 *modelOffset ) {
+	if ( offset ) {
+		*offset = 0.0f;
+	}
+
+	const float downTraceLength = 16.0f;
+	idVec3 down( 0.0f, 0.0f, -downTraceLength );
+
+	idVec3 checkForward = angles.ToForward();
+	checkForward.z = 0.0f;
+	checkForward.Normalize();
+	checkForward *= 1.0f / Max( idMath::Fabs( checkForward.x ), idMath::Fabs( checkForward.y ) );
+
+	if ( groundPlane ) {
+		const float maxAngle = idMath::Cos( DEG2RAD( 34.0f ) );
+		trace_t gt;
+
+		if ( groundTrace.c.normal.z < maxAngle ) {
+			return PR_BREAK;
+		}
+
+		gameLocal.clip.TracePoint( gt, startOrg, startOrg + down, clipMask, self );
+		if ( gt.c.normal.z < maxAngle ) {
+			return PR_BREAK;
+		}
+		if ( gt.fraction == 1.0f ) {
+			return PR_FAILED | PR_NOGROUND;
+		}
+		idVec3 groundOffset = gt.endpos - startOrg;
+
+		idVec3 downStart = startOrg + checkForward * 16.0f;
+		gameLocal.clip.TracePoint( gt, downStart, downStart + down, clipMask, self );
+		if ( gt.fraction == 1.0f || gt.c.normal.z < maxAngle ) {
+			return PR_FAILED | PR_NOGROUND;
+		}
+		if ( modelOffset != NULL ) {
+			*modelOffset = groundOffset;
+		}
+	}
+
+	if ( proneLegsClipModel == NULL ) {
+		proneLegsClipModel = new idClipModel( idTraceModel( playerProneLegsBounds ) );
+		proneLegsClipModel->SetContents( CONTENTS_SLIDEMOVER );
+	}
+
+	idVec3 org = GetProneLegsPos( startOrg, angles );
+	idVec3 point( org );
+	point.z = startOrg.z - downTraceLength;
+
+	idVec3 checkOrg = startOrg;
+	checkOrg.z += pm_proneheight.GetFloat() * 0.5f;
+
+	int z;
+	for ( z = 32; z >= 0; z -= 16 ) {
+		org.z = startOrg.z + z;
+		if ( gameLocal.clip.Contents( org, proneLegsClipModel, mat3_identity, clipMask, self ) != 0 ) {
+			continue;
+		}
+		trace_t tr;
+		gameLocal.clip.TranslationModel( tr, checkOrg, org, NULL, mat3_identity, clipMask, 0, vec3_origin, mat3_identity );
+		if ( tr.fraction != 1.0f ) {
+			continue;
+		}
+		break;
+	}
+
+	if ( z < 0 ) {
+		if ( !groundPlane ) {
+			return PR_FAILED | PR_BREAK;
+		}
+		return PR_FAILED;
+	}
+
+	trace_t proneTrace;
+	gameLocal.clip.Translation( proneTrace, org, point, proneLegsClipModel, mat3_identity, clipMask, self );
+
+	if ( offset ) {
+		*offset = proneTrace.endpos.z - startOrg.z;
+	}
+
+	if ( groundPlane && proneTrace.fraction == 1.0f ) {
+		return PR_FAILED | PR_BREAK;
+	}
+
+	return 0;
+}
+
+bool idPhysics_Player::CanProne( void ) {
+	if ( waterLevel != WATERLEVEL_NONE ) {
+		return false;
+	}
+
+	if ( Etqw_PlayerInhibitProne( static_cast< idPlayer * >( self ) ) ) {
+		return false;
+	}
+
+	if ( ProneCheck( current.origin, viewAngles ) != 0 ) {
+		return false;
+	}
+
+	return true;
+}
+
+void idPhysics_Player::EnterProne( void ) {
+	if ( IsProne() ) {
+		return;
+	}
+
+	proneTimes_t type = PT_STAND_TO_PRONE;
+	if ( current.movementFlags & PMF_DUCKED ) {
+		type = PT_CROUCH_TO_PRONE;
+	}
+
+	current.movementFlags |= PMF_PRONE;
+	current.movementFlags &= ~PMF_DUCKED;
+
+	proneChangeEndTime = gameLocal.time + proneTimes[ type ];
+}
+
+bool idPhysics_Player::LeaveProne( bool crouch ) {
+	if ( !IsProne() ) {
+		return false;
+	}
+
+	trace_t trace;
+	idVec3 end = current.origin - ( pm_normalheight.GetFloat() - pm_proneheight.GetFloat() ) * gravityNormal;
+	gameLocal.clip.Translation( trace, current.origin, end, clipModel, clipModel->GetAxis(), clipMask, self );
+	if ( trace.fraction < 1.0f ) {
+		crouch = true;
+		end = current.origin - ( pm_crouchheight.GetFloat() - pm_proneheight.GetFloat() ) * gravityNormal;
+		gameLocal.clip.Translation( trace, current.origin, end, clipModel, clipModel->GetAxis(), clipMask, self );
+		if ( trace.fraction < 1.0f ) {
+			return false;
+		}
+	}
+
+	proneTimes_t type = PT_PRONE_TO_STAND;
+	if ( ( current.movementFlags & PMF_DUCKED ) || crouch ) {
+		type = PT_PRONE_TO_CROUCH;
+		current.movementFlags |= PMF_DUCKED;
+	}
+
+	current.movementFlags &= ~PMF_PRONE;
+
+	proneChangeEndTime = gameLocal.time + proneTimes[ type ];
+
+	return true;
+}
+
+void idPhysics_Player::ResetProne( void ) {
+	current.movementFlags &= ~PMF_PRONE;
+	proneChangeEndTime = 0;
+}
+
+bool idPhysics_Player::TryProne( void ) {
+	if ( current.movementType == PM_DEAD ) {
+		return true;
+	}
+
+	if ( current.movementType == PM_FREEZE ) {
+		return false;
+	}
+
+	if ( gameLocal.time > proneChangeEndTime ) {
+		if ( IsProne() ) {
+			LeaveProne( false );
+		} else if ( CanProne() ) {
+			EnterProne();
+		} else {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+void idPhysics_Player::CheckLean( bool allow ) {
+	if ( current.movementType != PM_FREEZE ) {
+		if ( command.upmove > 0 || command.forwardmove != 0 || command.rightmove != 0 || IsProne() || masterEntity != NULL ) {
+			allow = false;
+		}
+
+		bool leanLeft = ( command.buttons & BUTTON_5 ) != 0;
+		bool leanRight = ( command.buttons & BUTTON_6 ) != 0;
+		float step = PM_LEANRATE * MS2SEC( gameLocal.msec );
+		if ( allow && leanLeft && !leanRight ) {
+			leanFraction -= step;
+			if ( leanFraction < -1.0f ) {
+				leanFraction = -1.0f;
+			}
+		} else if ( allow && !leanLeft && leanRight ) {
+			leanFraction += step;
+			if ( leanFraction > 1.0f ) {
+				leanFraction = 1.0f;
+			}
+		} else if ( leanFraction < 0.0f ) {
+			leanFraction += step;
+			if ( leanFraction > 0.0f ) {
+				leanFraction = 0.0f;
+				leanOffset = 0.0f;
+			}
+		} else if ( leanFraction > 0.0f ) {
+			leanFraction -= step;
+			if ( leanFraction < 0.0f ) {
+				leanFraction = 0.0f;
+				leanOffset = 0.0f;
+			}
+		}
+	}
+
+	if ( leanFraction != 0.0f ) {
+		leanOffset = leanFraction * PM_LEANMAX;
+
+		idVec3 start = current.origin;
+		if ( IsCrouching() ) {
+			start.z += pm_crouchviewheight.GetFloat();
+		} else {
+			start.z += pm_normalviewheight.GetFloat();
+		}
+
+		idAngles angles = viewAngles;
+		angles.roll += leanOffset * 0.5f;
+
+		idVec3 right;
+		angles.ToVectors( NULL, &right, NULL );
+		idVec3 end = start + leanOffset * right;
+
+		idTraceModel leanTraceModel( playerLeanOffsetBounds );
+		idClipModel leanModel( leanTraceModel );
+		trace_t trace;
+		gameLocal.clip.Translation( trace, start, end, &leanModel, mat3_identity, MASK_PLAYERSOLID, self );
+		leanOffset *= trace.fraction;
+	}
+}
+
 /*
 ================
 idPhysics_Player::OnLadder
@@ -1501,7 +1897,9 @@ idPhysics_Player::idPhysics_Player( void ) {
 	clipMask = 0;
 	memset( &current, 0, sizeof( current ) );
 	saved = current;
-	walkSpeed = 0;
+	walkSpeedFwd = 0;
+	walkSpeedBack = 0;
+	walkSpeedSide = 0;
 	crouchSpeed = 0;
 	maxStepHeight = 0;
 	maxJumpHeight = 0;
@@ -1520,6 +1918,186 @@ idPhysics_Player::idPhysics_Player( void ) {
 	ladderNormal.Zero();
 	waterLevel = WATERLEVEL_NONE;
 	waterType = 0;
+	proneSpeed = 0;
+	proneChangeEndTime = 0;
+	proneTimes[ PT_STAND_TO_PRONE ] = 3000;
+	proneTimes[ PT_CROUCH_TO_PRONE ] = 1500;
+	proneTimes[ PT_PRONE_TO_CROUCH ] = 1500;
+	proneTimes[ PT_PRONE_TO_STAND ] = 3000;
+	proneOffset = 0.0f;
+	proneLegsClipModel = NULL;
+	shotClipModel = NULL;
+	shotContents = 0;
+	proneModelOffset.Zero();
+	leanFraction = 0.0f;
+	leanOffset = 0.0f;
+}
+
+idPhysics_Player::~idPhysics_Player( void ) {
+	delete proneLegsClipModel;
+	delete shotClipModel;
+}
+
+void idPhysics_Player::LinkShotClipModel( void ) {
+	if ( shotClipModel != NULL && !shotClipModel->GetBounds().Compare( clipModel->GetBounds(), 0.5f ) ) {
+		delete shotClipModel;
+		shotClipModel = NULL;
+	}
+	if ( shotClipModel == NULL ) {
+		shotClipModel = new idClipModel( idTraceModel( clipModel->GetBounds(), 8 ) );
+		shotClipModel->SetContents( shotContents );
+	}
+	shotClipModel->Link( gameLocal.clip, self, 1, clipModel->GetOrigin(), clipModel->GetAxis() );
+}
+
+void idPhysics_Player::SetContents( int contents, int id ) {
+	if ( id != 1 ) {
+		idPhysics_Actor::SetContents( contents, id );
+		return;
+	}
+	shotContents = contents;
+	if ( shotClipModel != NULL ) {
+		shotClipModel->SetContents( contents );
+	}
+}
+
+void idPhysics_Player::UnlinkClip( void ) {
+	idPhysics_Actor::UnlinkClip();
+	if ( shotClipModel != NULL ) {
+		shotClipModel->Unlink();
+	}
+	if ( proneLegsClipModel != NULL ) {
+		proneLegsClipModel->Unlink();
+	}
+}
+
+void idPhysics_Player::LinkClip( void ) {
+	idPhysics_Actor::LinkClip();
+	LinkShotClipModel();
+}
+
+void idPhysics_Player::DisableClip( void ) {
+	idPhysics_Actor::DisableClip();
+	if ( shotClipModel != NULL ) {
+		shotClipModel->Disable();
+	}
+	if ( proneLegsClipModel != NULL ) {
+		proneLegsClipModel->Disable();
+	}
+}
+
+void idPhysics_Player::EnableClip( void ) {
+	idPhysics_Actor::EnableClip();
+	if ( shotClipModel != NULL ) {
+		shotClipModel->Enable();
+	}
+	if ( proneLegsClipModel != NULL ) {
+		proneLegsClipModel->Enable();
+	}
+}
+
+int idPhysics_Player::VehiclePush( bool stuck, float timeDelta, idVec3 &move, idClipModel *pusher, int pushCount ) {
+	if ( current.movementType == PM_NOCLIP ) {
+		return VPUSH_OK;
+	}
+	if ( pushCount > 3 ) {
+		move.Zero();
+		return VPUSH_BLOCKED;
+	}
+	if ( groundPlane ) {
+		float groundMove = move * groundTrace.c.normal;
+		if ( groundMove < 0.0f ) {
+			move -= groundMove * groundTrace.c.normal;
+		}
+	}
+	if ( !stuck ) {
+		idVec3 oldVelocity = current.velocity;
+		idVec3 oldOrigin = current.origin;
+		frametime = timeDelta;
+		framemsec = SEC2MS( timeDelta );
+		if ( framemsec < 1 ) {
+			framemsec = 1;
+			frametime = MS2SEC( 1 );
+		}
+		current.velocity = move / frametime;
+		SlideMove( false, true, false, false );
+		CheckGround();
+		clipModel->Link( gameLocal.clip, self, 0, current.origin, clipModel->GetAxis() );
+		LinkShotClipModel();
+		if ( proneLegsClipModel != NULL ) {
+			if ( IsProne() ) {
+				proneLegsClipModel->Link( gameLocal.clip, self, 2, GetProneLegsPos( current.origin, viewAngles ), mat3_identity );
+			} else {
+				proneLegsClipModel->Unlink();
+			}
+		}
+		idVec3 moveDirection = move;
+		float moveNeeded = moveDirection.Normalize();
+		idVec3 movedDelta = current.origin - oldOrigin;
+		float movedAmount = moveDirection * movedDelta;
+		current.velocity = oldVelocity;
+		float oldMoveDirSpeed = current.velocity * moveDirection;
+		current.pushVelocity = ( moveNeeded - oldMoveDirSpeed ) * moveDirection;
+		if ( groundTrace.fraction < 1.0f ) {
+			float intoGroundVel = -current.pushVelocity * groundTrace.c.normal;
+			if ( intoGroundVel > 0.0f ) {
+				current.pushVelocity += intoGroundVel * groundTrace.c.normal;
+			}
+		}
+		current.velocity += current.pushVelocity;
+		if ( movedAmount < moveNeeded - VEHICLE_PUSH_EPSILON ) {
+			move = move * movedAmount / moveNeeded;
+			return VPUSH_BLOCKED;
+		}
+		return VPUSH_OK;
+	}
+	contactInfo_t contacts[ 2 ];
+	int numContacts = gameLocal.clip.ContactsModel( contacts, 2, current.origin, vec6_origin, 4.0f, clipModel, clipModel->GetAxis(), -1, pusher->Handle(), pusher->GetOrigin(), pusher->GetAxis() );
+	idVec3 foundNormal = vec3_origin;
+	if ( numContacts ) {
+		for ( int i = 0; i < numContacts; i++ ) {
+			foundNormal += contacts[ i ].normal;
+		}
+		foundNormal /= numContacts;
+	} else {
+		idVec3 traceDir = pusher->GetAbsBounds().GetCenter() - current.origin;
+		float traceDirLength = traceDir.Normalize();
+		if ( traceDirLength == 0.0f ) {
+			move.Zero();
+			return VPUSH_BLOCKED;
+		}
+		trace_t normalFinder;
+		gameLocal.clip.TranslationModel( normalFinder, current.origin - traceDir * 128.0f, current.origin + traceDir * 128.0f, clipModel, clipModel->GetAxis(), clipMask,
+			pusher->Handle(), pusher->GetOrigin(), pusher->GetAxis() );
+		if ( normalFinder.fraction == 1.0f ) {
+			move.Zero();
+			return VPUSH_BLOCKED;
+		}
+		foundNormal = normalFinder.c.normal;
+	}
+	trace_t tr;
+	gameLocal.clip.TranslationModel( tr, current.origin + foundNormal * 32.0f, current.origin - foundNormal * 32.0f, clipModel, clipModel->GetAxis(), clipMask,
+		pusher->Handle(), pusher->GetOrigin(), pusher->GetAxis() );
+	if ( tr.fraction < 1.0f ) {
+		idEntity *other = pusher->GetEntity();
+		if ( other != NULL ) {
+			other->GetPhysics()->DisableClip();
+		} else {
+			pusher->Disable();
+		}
+		idVec3 pushOutMove = tr.endpos - current.origin;
+		int pushOutResult = VehiclePush( false, timeDelta, pushOutMove, pusher, pushCount );
+		if ( other != NULL ) {
+			other->GetPhysics()->EnableClip();
+		} else {
+			pusher->Enable();
+		}
+		if ( pushOutResult == VPUSH_OK ) {
+			return VehiclePush( false, timeDelta, move, pusher, pushCount );
+		}
+		return VPUSH_BLOCKED;
+	}
+	return VPUSH_OK;
 }
 
 /*
@@ -1564,7 +2142,9 @@ void idPhysics_Player::Save( idSaveGame *savefile ) const {
 	idPhysics_Player_SavePState( savefile, current );
 	idPhysics_Player_SavePState( savefile, saved );
 
-	savefile->WriteFloat( walkSpeed );
+	savefile->WriteFloat( walkSpeedFwd );
+	savefile->WriteFloat( walkSpeedBack );
+	savefile->WriteFloat( walkSpeedSide );
 	savefile->WriteFloat( crouchSpeed );
 	savefile->WriteFloat( maxStepHeight );
 	savefile->WriteFloat( maxJumpHeight );
@@ -1601,7 +2181,9 @@ void idPhysics_Player::Restore( idRestoreGame *savefile ) {
 	idPhysics_Player_RestorePState( savefile, current );
 	idPhysics_Player_RestorePState( savefile, saved );
 
-	savefile->ReadFloat( walkSpeed );
+	savefile->ReadFloat( walkSpeedFwd );
+	savefile->ReadFloat( walkSpeedBack );
+	savefile->ReadFloat( walkSpeedSide );
 	savefile->ReadFloat( crouchSpeed );
 	savefile->ReadFloat( maxStepHeight );
 	savefile->ReadFloat( maxJumpHeight );
@@ -1657,9 +2239,12 @@ void idPhysics_Player::SetPlayerInput( const usercmd_t &cmd, const idAngles &new
 idPhysics_Player::SetSpeed
 ================
 */
-void idPhysics_Player::SetSpeed( const float newWalkSpeed, const float newCrouchSpeed ) {
-	walkSpeed = newWalkSpeed;
+void idPhysics_Player::SetSpeed( const float newWalkSpeedFwd, const float newWalkSpeedBack, const float newWalkSpeedSide, const float newCrouchSpeed, const float newProneSpeed ) {
+	walkSpeedFwd = newWalkSpeedFwd;
+	walkSpeedBack = newWalkSpeedBack;
+	walkSpeedSide = newWalkSpeedSide;
 	crouchSpeed = newCrouchSpeed;
+	proneSpeed = newProneSpeed;
 }
 
 /*
@@ -1740,10 +2325,17 @@ bool idPhysics_Player::Evaluate( int timeStepMSec, int endTimeMSec ) {
 		self->GetMasterPosition( masterOrigin, masterAxis );
 		current.origin = masterOrigin + current.localOrigin * masterAxis;
 		clipModel->Link( gameLocal.clip, self, 0, current.origin, clipModel->GetAxis() );
+		LinkShotClipModel();
 		current.velocity = ( current.origin - oldOrigin ) / ( timeStepMSec * 0.001f );
 		masterDeltaYaw = masterYaw;
 		masterYaw = masterAxis[0].ToYaw();
 		masterDeltaYaw = masterYaw - masterDeltaYaw;
+		if ( IsProne() ) {
+			ResetProne();
+		}
+		if ( proneLegsClipModel != NULL ) {
+			proneLegsClipModel->Unlink();
+		}
 		return true;
 	}
 
@@ -1752,6 +2344,14 @@ bool idPhysics_Player::Evaluate( int timeStepMSec, int endTimeMSec ) {
 	idPhysics_Player::MovePlayer( timeStepMSec );
 
 	clipModel->Link( gameLocal.clip, self, 0, current.origin, clipModel->GetAxis() );
+	LinkShotClipModel();
+	if ( proneLegsClipModel != NULL ) {
+		if ( IsProne() && current.movementType == PM_NORMAL ) {
+			proneLegsClipModel->Link( gameLocal.clip, self, 2, GetProneLegsPos( current.origin, viewAngles ), mat3_identity );
+		} else {
+			proneLegsClipModel->Unlink();
+		}
+	}
 
 	if ( IsOutsideWorld() ) {
 		gameLocal.Warning( "clip model outside world bounds for entity '%s' at (%s)", self->name.c_str(), current.origin.ToString(0) );
@@ -1836,6 +2436,7 @@ void idPhysics_Player::RestoreState( void ) {
 	current = saved;
 
 	clipModel->Link( gameLocal.clip, self, 0, current.origin, clipModel->GetAxis() );
+	LinkShotClipModel();
 
 	EvaluateContacts();
 }
@@ -1859,6 +2460,7 @@ void idPhysics_Player::SetOrigin( const idVec3 &newOrigin, int id ) {
 	}
 
 	clipModel->Link( gameLocal.clip, self, 0, newOrigin, clipModel->GetAxis() );
+	LinkShotClipModel();
 }
 
 /*
@@ -1877,6 +2479,7 @@ idPhysics_Player::SetAxis
 */
 void idPhysics_Player::SetAxis( const idMat3 &newAxis, int id ) {
 	clipModel->Link( gameLocal.clip, self, 0, clipModel->GetOrigin(), newAxis );
+	LinkShotClipModel();
 }
 
 /*
@@ -1890,6 +2493,7 @@ void idPhysics_Player::Translate( const idVec3 &translation, int id ) {
 	current.origin += translation;
 
 	clipModel->Link( gameLocal.clip, self, 0, current.origin, clipModel->GetAxis() );
+	LinkShotClipModel();
 }
 
 /*
@@ -1911,6 +2515,7 @@ void idPhysics_Player::Rotate( const idRotation &rotation, int id ) {
 	}
 
 	clipModel->Link( gameLocal.clip, self, 0, current.origin, clipModel->GetAxis() * rotation.ToMat3() );
+	LinkShotClipModel();
 }
 
 /*
@@ -2003,7 +2608,7 @@ const int	PLAYER_VELOCITY_TOTAL_BITS		= 16;
 const int	PLAYER_VELOCITY_EXPONENT_BITS	= idMath::BitsForInteger( idMath::BitsForFloat( PLAYER_VELOCITY_MAX ) ) + 1;
 const int	PLAYER_VELOCITY_MANTISSA_BITS	= PLAYER_VELOCITY_TOTAL_BITS - 1 - PLAYER_VELOCITY_EXPONENT_BITS;
 const int	PLAYER_MOVEMENT_TYPE_BITS		= 3;
-const int	PLAYER_MOVEMENT_FLAGS_BITS		= 8;
+const int	PLAYER_MOVEMENT_FLAGS_BITS		= 10;
 
 /*
 ================
@@ -2027,6 +2632,10 @@ void idPhysics_Player::WriteToSnapshot( idBitMsgDelta &msg ) const {
 	msg.WriteBits( current.movementType, PLAYER_MOVEMENT_TYPE_BITS );
 	msg.WriteBits( current.movementFlags, PLAYER_MOVEMENT_FLAGS_BITS );
 	msg.WriteDeltaInt( 0, current.movementTime );
+	msg.WriteDeltaInt( 0, proneChangeEndTime );
+	msg.WriteDeltaFloat( 0.0f, leanFraction );
+	msg.WriteDeltaFloat( 0.0f, leanOffset );
+	msg.WriteDeltaFloat( 0.0f, proneModelOffset.z );
 }
 
 /*
@@ -2051,8 +2660,13 @@ void idPhysics_Player::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	current.movementType = msg.ReadBits( PLAYER_MOVEMENT_TYPE_BITS );
 	current.movementFlags = msg.ReadBits( PLAYER_MOVEMENT_FLAGS_BITS );
 	current.movementTime = msg.ReadDeltaInt( 0 );
+	proneChangeEndTime = msg.ReadDeltaInt( 0 );
+	leanFraction = msg.ReadDeltaFloat( 0.0f );
+	leanOffset = msg.ReadDeltaFloat( 0.0f );
+	proneModelOffset.Set( 0.0f, 0.0f, msg.ReadDeltaFloat( 0.0f ) );
 
 	if ( clipModel ) {
 		clipModel->Link( gameLocal.clip, self, 0, current.origin, clipModel->GetAxis() );
+		LinkShotClipModel();
 	}
 }

@@ -37,6 +37,28 @@ If you have questions concerning this license or the applicable additional terms
 #include "ai/AI.h"
 #include "WorldSpawn.h"
 #include "Player.h"
+#include "etqw/ui/UiMain.h"
+#include "etqw/EtqwUiHooks.h"
+#include "etqw/EtqwInventory.h"
+#include "etqw/EtqwDeploy.h"
+
+extern idCVar pm_deployThirdPersonRange;
+extern idCVar pm_deployThirdPersonHeight;
+extern idCVar pm_deployThirdPersonAngle;
+#include "etqw/EtqwVehicle.h"
+#include "etqw/EtqwSpawn.h"
+#include "etqw/EtqwTeams.h"
+#include "etqw/EtqwRules.h"
+#include "etqw/EtqwClasses.h"
+#include "etqw/EtqwBots.h"
+#include "etqw/EtqwPlayer.h"
+#include "etqw/EtqwEntities.h"
+#include "etqw/EtqwHud.h"
+#include "etqw/EtqwMenus.h"
+#include "etqw/EtqwProficiency.h"
+#include "etqw/EtqwDamage.h"
+#include "etqw/EtqwDisguise.h"
+#include "etqw/EtqwGenericDecl.h"
 #include "Camera.h"
 #include "Fx.h"
 #include "Misc.h"
@@ -994,6 +1016,15 @@ idPlayer::idPlayer() {
 	scoreBoardOpen			= false;
 	forceScoreBoard			= false;
 	forceRespawn			= false;
+	etqwInvulnerableEndTime	= 0;
+	etqwKilledTime			= 0;
+	etqwWantSpawn			= false;
+	etqwReviving			= false;
+	etqwCrosshairDistance	= 0.0f;
+	etqwCrosshairEndPos.Zero();
+	etqwCrosshairStartTime	= 0;
+	etqwCrosshairUseTime	= -1;
+	etqwCrosshairUpdateTime	= -1;
 	spectating				= false;
 	spectator				= 0;
 	colorBar				= vec3_zero;
@@ -1409,6 +1440,8 @@ void idPlayer::Init( void ) {
 	}
 
 	cvarSystem->SetCVarBool( "ui_chat", false );
+
+	UI_HookPlayerInit( this );
 }
 
 /*
@@ -1419,6 +1452,9 @@ Prepare any resources used by the player.
 ==============
 */
 void idPlayer::Spawn( void ) {
+	Etqw_ProficiencySetSpawnLevels( this );
+	Etqw_SetupPlayerWeapons( spawnArgs, etqwAmmo, this );
+
 	idStr		temp;
 	idBounds	bounds;
 
@@ -1440,9 +1476,17 @@ void idPlayer::Spawn( void ) {
 	SetClipModel();
 	physicsObj.SetMass( spawnArgs.GetFloat( "mass", "100" ) );
 	physicsObj.SetContents( CONTENTS_BODY );
+	physicsObj.SetContents( CONTENTS_RENDERMODEL, 1 );
 	physicsObj.SetClipMask( MASK_PLAYERSOLID );
 	SetPhysics( &physicsObj );
 	InitAASLocation();
+
+	Etqw_SetEntityTeam( this, Etqw_FindTeam( spawnArgs.GetString( "etqw_team" ) ) );
+
+	const idDeclSkin *climateSkin = Etqw_ClimateSkin( spawnArgs.GetString( "etqw_team" ) );
+	if ( climateSkin ) {
+		renderEntity.customSkin = climateSkin;
+	}
 
 	skin = renderEntity.customSkin;
 
@@ -1599,6 +1643,8 @@ void idPlayer::Spawn( void ) {
 			}
 		}
 	}
+
+	UI_HookPlayerSpawn( this );
 }
 
 /*
@@ -1609,6 +1655,7 @@ Release any resources used by the player.
 ==============
 */
 idPlayer::~idPlayer() {
+	UI_HookPlayerDestroyed( this );
 	delete weapon.GetEntity();
 	weapon = NULL;
 }
@@ -2161,6 +2208,10 @@ void idPlayer::SelectInitialSpawnPoint( idVec3 &origin, idAngles &angles ) {
 	idEntity *spot;
 	idStr skin;
 
+	if ( Etqw_SelectSpawnSpot( this, origin, angles ) ) {
+		return;
+	}
+
 	spot = gameLocal.SelectInitialSpawnPoint( this );
 
 	// set the player skin from the spawn location
@@ -2191,6 +2242,60 @@ void idPlayer::SpawnFromSpawnSpot( void ) {
 	SpawnToPoint( spawn_origin, spawn_angles );
 }
 
+void idPlayer::EtqwRespawnLoadout( void ) {
+	idStr oldModel = spawnArgs.GetString( "model" );
+	idStr oldClass = spawnArgs.GetString( "etqw_class" );
+	int oldOption = spawnArgs.GetInt( "etqw_class_option" );
+	idStr className = Etqw_ClientClass( entityNumber );
+	int classOption = Etqw_ClientClassOption( entityNumber );
+	Etqw_GivenPlayerClass( this, className, classOption );
+	Etqw_SetPlayerClassArgs( spawnArgs, className, classOption );
+	if ( oldModel.Icmp( spawnArgs.GetString( "model" ) ) != 0 ) {
+		SetModel( spawnArgs.GetString( "model" ) );
+	}
+	Etqw_ProficiencySetSpawnLevels( this );
+	Etqw_SetupPlayerWeapons( spawnArgs, etqwAmmo, this );
+	inventory.weapons = 0;
+	for ( int i = 0; i < MAX_WEAPONS; i++ ) {
+		inventory.clip[ i ] = -1;
+	}
+	inventory.Give( this, spawnArgs, "weapon", spawnArgs.GetString( "weapon" ), NULL, false );
+	idealWeapon = spawnArgs.GetInt( "current_weapon" );
+	if ( oldClass.Icmp( spawnArgs.GetString( "etqw_class" ) ) != 0 || oldOption != spawnArgs.GetInt( "etqw_class_option" ) ) {
+		Etqw_SendClientTeam( entityNumber, -1 );
+	}
+}
+
+void idPlayer::EtqwUpdateForDisguise( void ) {
+	idStr modelName = spawnArgs.GetString( "model" );
+	const char *teamName = spawnArgs.GetString( "etqw_team" );
+	if ( Etqw_PlayerIsDisguised( this ) ) {
+		etqwTeamInfo *disguiseTeam = Etqw_PlayerDisguiseTeam( this );
+		if ( disguiseTeam != NULL ) {
+			teamName = disguiseTeam->GetLookupName();
+		}
+		const idDeclEtqwGeneric *disguiseClass = Etqw_FindPlayerClass( Etqw_PlayerDisguiseClass( this ), teamName );
+		const idDict *info = disguiseClass != NULL ? disguiseClass->FindBlock( "info" ) : NULL;
+		if ( info != NULL && info->GetString( "model" )[ 0 ] != '\0' ) {
+			modelName = info->GetString( "model" );
+		}
+	}
+	if ( renderEntity.hModel == NULL || modelName.Icmp( animator.ModelDef() != NULL ? animator.ModelDef()->GetName() : "" ) != 0 ) {
+		SetModel( modelName );
+	}
+	const idDeclSkin *climateSkin = Etqw_ClimateSkin( teamName );
+	if ( climateSkin != NULL ) {
+		renderEntity.customSkin = climateSkin;
+	}
+	skin = renderEntity.customSkin;
+	UpdateVisuals();
+	idDict keptAmmo;
+	Etqw_SetupPlayerWeapons( spawnArgs, keptAmmo, this );
+	inventory.weapons = 0;
+	inventory.Give( this, spawnArgs, "weapon", spawnArgs.GetString( "weapon" ), NULL, false );
+	idealWeapon = spawnArgs.GetInt( "current_weapon" );
+}
+
 /*
 ===========
 idPlayer::SpawnToPoint
@@ -2209,7 +2314,20 @@ void idPlayer::SpawnToPoint( const idVec3 &spawn_origin, const idAngles &spawn_a
 
 	respawning = true;
 
+	int keptWeapons = inventory.weapons;
+	int keptClips[ MAX_WEAPONS ];
+	memcpy( keptClips, inventory.clip, sizeof( keptClips ) );
+	int keptWeapon = idealWeapon;
+
 	Init();
+
+	if ( etqwReviving ) {
+		inventory.weapons = keptWeapons;
+		memcpy( inventory.clip, keptClips, sizeof( keptClips ) );
+		idealWeapon = keptWeapon;
+	} else if ( etqwGameTeam != NULL && !spectating ) {
+		EtqwRespawnLoadout();
+	}
 
 	fl.noknockback = false;
 
@@ -2260,7 +2378,7 @@ void idPlayer::SpawnToPoint( const idVec3 &spawn_origin, const idAngles &spawn_a
 	if ( gameLocal.isMultiplayer ) {
 		if ( !spectating ) {
 			// we may be called twice in a row in some situations. avoid a double fx and 'fly to the roof'
-			if ( lastTeleFX < gameLocal.time - 1000 ) {
+			if ( lastTeleFX < gameLocal.time - 1000 && !etqwReviving ) {
 				idEntityFx::StartFx( spawnArgs.GetString( "fx_spawn" ), &spawn_origin, NULL, this, true );
 				lastTeleFX = gameLocal.time;
 			}
@@ -2273,7 +2391,9 @@ void idPlayer::SpawnToPoint( const idVec3 &spawn_origin, const idAngles &spawn_a
 	// kill anything at the new position
 	if ( !spectating ) {
 		physicsObj.SetClipMask( MASK_PLAYERSOLID ); // the clip mask is usually maintained in Move(), but KillBox requires it
-		gameLocal.KillBox( this );
+		if ( !etqwReviving ) {
+			gameLocal.KillBox( this );
+		}
 	}
 
 	// don't allow full run speed for a bit
@@ -2284,6 +2404,7 @@ void idPlayer::SpawnToPoint( const idVec3 &spawn_origin, const idAngles &spawn_a
 	maxRespawnTime = gameLocal.time;
 	if ( !spectating ) {
 		forceRespawn = false;
+		etqwWantSpawn = false;
 	}
 
 	privateCameraView = NULL;
@@ -2298,6 +2419,10 @@ void idPlayer::SpawnToPoint( const idVec3 &spawn_origin, const idAngles &spawn_a
 	lastManOver			= false;
 	lastManPlayAgain	= false;
 	isTelefragged		= false;
+
+	if ( etqwGameTeam != NULL && !spectating ) {
+		Etqw_PlayerSpawned( this, etqwReviving, !etqwReviving && Etqw_PlayerParachuteActive( entityNumber ) );
+	}
 }
 
 /*
@@ -2352,6 +2477,11 @@ idPlayer::UpdateSkinSetup
 ==============
 */
 void idPlayer::UpdateSkinSetup( bool restart ) {
+	const idDeclSkin *climateSkin = Etqw_ClimateSkin( spawnArgs.GetString( "etqw_team" ) );
+	if ( climateSkin != NULL ) {
+		skin = climateSkin;
+		return;
+	}
 	if ( restart ) {
 		team = ( idStr::Icmp( GetUserInfo()->GetString( "ui_team" ), "Blue" ) == 0 );
 	}
@@ -2628,29 +2758,8 @@ idPlayer::DrawHUD
 ===============
 */
 void idPlayer::DrawHUD( idUserInterface *_hud ) {
-
-	if ( !weapon.GetEntity() || influenceActive != INFLUENCE_NONE || privateCameraView || gameLocal.GetCamera() || !_hud || !g_showHud.GetBool() ) {
-		return;
-	}
-
-	UpdateHudStats( _hud );
-
-	_hud->SetStateString( "weapicon", weapon.GetEntity()->Icon() );
-
-	// FIXME: this is temp to allow the sound meter to show up in the hud
-	// it should be commented out before shipping but the code can remain
-	// for mod developers to enable for the same functionality
-	_hud->SetStateInt( "s_debug", cvarSystem->GetCVarInteger( "s_showLevelMeter" ) );
-
-	weapon.GetEntity()->UpdateGUI();
-
-	_hud->Redraw( gameLocal.realClientTime );
-
-	// weapon targeting crosshair
-	if ( !GuiActive() ) {
-		if ( cursor && weapon.GetEntity()->ShowCrosshair() ) {
-			cursor->Redraw( gameLocal.realClientTime );
-		}
+	if ( !privateCameraView && !gameLocal.GetCamera() ) {
+		Etqw_UIDrawHud( this );
 	}
 }
 
@@ -2817,7 +2926,7 @@ void idPlayer::FireWeapon( void ) {
 				}
 				SelectWeapon( previousWeapon, false );
 			}
-		} else {
+		} else if ( GetUserInfo()->GetBool( "ui_autoSwitchEmptyWeapons", "1" ) ) {
 			NextBestWeapon();
 		}
 	}
@@ -3514,23 +3623,13 @@ idPlayer::NextBestWeapon
 ===============
 */
 void idPlayer::NextBestWeapon( void ) {
-	const char *weap;
-	int w = MAX_WEAPONS;
-
 	if ( gameLocal.isClient || !weaponEnabled ) {
 		return;
 	}
 
-	while ( w > 0 ) {
-		w--;
-		weap = spawnArgs.GetString( va( "def_weapon%d", w ) );
-		if ( !weap[ 0 ] || ( ( inventory.weapons & ( 1 << w ) ) == 0 ) || ( !inventory.HasAmmo( weap ) ) ) {
-			continue;
-		}
-		if ( !spawnArgs.GetBool( va( "weapon%d_best", w ) ) ) {
-			continue;
-		}
-		break;
+	int w = Etqw_PlayerFindBestWeapon( this, false );
+	if ( w == -1 ) {
+		return;
 	}
 	idealWeapon = w;
 	weaponSwitchTime = gameLocal.time + WEAPON_SWITCH_DELAY;
@@ -3550,7 +3649,12 @@ void idPlayer::NextWeapon( void ) {
 		return;
 	}
 
-	if ( gameLocal.isClient ) {
+	if ( !Etqw_PlayerWeaponChangeAllowed( this ) ) {
+		return;
+	}
+
+	bool retailSwitch = UI_HookPassiveWeaponSwitch( this );
+	if ( gameLocal.isClient && !retailSwitch ) {
 		return;
 	}
 
@@ -3559,7 +3663,7 @@ void idPlayer::NextWeapon( void ) {
 		return;
 	}
 
-	w = idealWeapon;
+	w = retailSwitch ? UI_HookSwitchingWeapon( this ) : idealWeapon;
 	while( 1 ) {
 		w++;
 		if ( w >= MAX_WEAPONS ) {
@@ -3575,9 +3679,17 @@ void idPlayer::NextWeapon( void ) {
 		if ( ( inventory.weapons & ( 1 << w ) ) == 0 ) {
 			continue;
 		}
+		if ( w != idealWeapon && !Etqw_PlayerCanSelectWeapon( this, w ) ) {
+			continue;
+		}
 		if ( inventory.HasAmmo( weap ) ) {
 			break;
 		}
+	}
+
+	if ( retailSwitch ) {
+		UI_HookCycleWeapon( this, w );
+		return;
 	}
 
 	if ( ( w != currentWeapon ) && ( w != idealWeapon ) ) {
@@ -3600,7 +3712,12 @@ void idPlayer::PrevWeapon( void ) {
 		return;
 	}
 
-	if ( gameLocal.isClient ) {
+	if ( !Etqw_PlayerWeaponChangeAllowed( this ) ) {
+		return;
+	}
+
+	bool retailSwitch = UI_HookPassiveWeaponSwitch( this );
+	if ( gameLocal.isClient && !retailSwitch ) {
 		return;
 	}
 
@@ -3609,7 +3726,7 @@ void idPlayer::PrevWeapon( void ) {
 		return;
 	}
 
-	w = idealWeapon;
+	w = retailSwitch ? UI_HookSwitchingWeapon( this ) : idealWeapon;
 	while( 1 ) {
 		w--;
 		if ( w < 0 ) {
@@ -3625,9 +3742,17 @@ void idPlayer::PrevWeapon( void ) {
 		if ( ( inventory.weapons & ( 1 << w ) ) == 0 ) {
 			continue;
 		}
+		if ( w != idealWeapon && !Etqw_PlayerCanSelectWeapon( this, w ) ) {
+			continue;
+		}
 		if ( inventory.HasAmmo( weap ) ) {
 			break;
 		}
+	}
+
+	if ( retailSwitch ) {
+		UI_HookCycleWeapon( this, w );
+		return;
 	}
 
 	if ( ( w != currentWeapon ) && ( w != idealWeapon ) ) {
@@ -3670,6 +3795,10 @@ void idPlayer::SelectWeapon( int num, bool force ) {
 	weap = spawnArgs.GetString( va( "def_weapon%d", num ) );
 	if ( !weap[ 0 ] ) {
 		gameLocal.Printf( "Invalid weapon\n" );
+		return;
+	}
+
+	if ( !force && ( !Etqw_PlayerWeaponChangeAllowed( this ) || !Etqw_PlayerCanSelectWeapon( this, num ) ) ) {
 		return;
 	}
 
@@ -3836,15 +3965,7 @@ void idPlayer::Weapon_Combat( void ) {
 	}
 
 	weapon.GetEntity()->RaiseWeapon();
-	if ( weapon.GetEntity()->IsReloading() ) {
-		if ( !AI_RELOAD ) {
-			AI_RELOAD = true;
-			SetState( "ReloadWeapon" );
-			UpdateScript();
-		}
-	} else {
-		AI_RELOAD = false;
-	}
+	Etqw_PlayerUpdateReload( this, weapon.GetEntity()->IsReloading() );
 
 	if ( idealWeapon == weapon_soulcube && soulCubeProjectile.GetEntity() != NULL ) {
 		idealWeapon = currentWeapon;
@@ -3892,14 +4013,12 @@ void idPlayer::Weapon_Combat( void ) {
 		weaponGone = false;	// if you drop and re-get weap, you may miss the = false above
 		if ( weapon.GetEntity()->IsHolstered() ) {
 			if ( !weapon.GetEntity()->AmmoAvailable() ) {
-				// weapons can switch automatically if they have no more ammo
-				NextBestWeapon();
+				if ( GetUserInfo()->GetBool( "ui_autoSwitchEmptyWeapons", "1" ) ) {
+					NextBestWeapon();
+				}
 			} else {
 				weapon.GetEntity()->Raise();
-				state = GetScriptFunction( "RaiseWeapon" );
-				if ( state ) {
-					SetState( state );
-				}
+				WeaponRisingCallback();
 			}
 		}
 	}
@@ -3970,8 +4089,7 @@ idPlayer::WeaponLoweringCallback
 ===============
 */
 void idPlayer::WeaponLoweringCallback( void ) {
-	SetState( "LowerWeapon" );
-	UpdateScript();
+	Etqw_PlayerCallAnimScript( this, "LowerWeapon" );
 }
 
 /*
@@ -3980,8 +4098,8 @@ idPlayer::WeaponRisingCallback
 ===============
 */
 void idPlayer::WeaponRisingCallback( void ) {
-	SetState( "RaiseWeapon" );
-	UpdateScript();
+	Etqw_PlayerUpdateAnimPrefixes( this );
+	Etqw_PlayerCallAnimScript( this, "RaiseWeapon" );
 }
 
 /*
@@ -4321,7 +4439,7 @@ void idPlayer::UpdateLocation( void ) {
 		if ( locationEntity ) {
 			hud->SetStateString( "location", locationEntity->GetLocation() );
 		} else {
-			hud->SetStateString( "location", common->GetLanguageDict()->GetString( "#str_02911" ) );
+			hud->SetStateString( "location", "" );
 		}
 	}
 }
@@ -4390,7 +4508,7 @@ void idPlayer::UpdateFocus( void ) {
 	}
 
 	// don't let spectators interact with GUIs
-	if ( spectating ) {
+	if ( spectating || UI_HookInhibitGuiFocus( this ) ) {
 		return;
 	}
 
@@ -4604,7 +4722,6 @@ void idPlayer::CrashLand( const idVec3 &oldOrigin, const idVec3 &oldVelocity ) {
 	idVec3		origin, velocity;
 	idVec3		gravityVector, gravityNormal;
 	float		delta;
-	float		hardDelta, fatalDelta;
 	float		dist;
 	float		vel, acc;
 	float		t;
@@ -4644,6 +4761,9 @@ void idPlayer::CrashLand( const idVec3 &oldOrigin, const idVec3 &oldVelocity ) {
 			break;
 		}
 	}
+	if ( Etqw_PlayerNoFallingDamage( this ) ) {
+		noDamage = true;
+	}
 
 	origin = GetPhysics()->GetOrigin();
 	gravityVector = physicsObj.GetGravity();
@@ -4663,60 +4783,45 @@ void idPlayer::CrashLand( const idVec3 &oldOrigin, const idVec3 &oldVelocity ) {
 	}
 	t = ( -b - idMath::Sqrt( den ) ) / ( 2.0f * a );
 
-	delta = vel + t * acc;
-	delta = delta * delta * 0.0001;
-
-	// reduce falling damage if there is standing water
-	if ( waterLevel == WATERLEVEL_WAIST ) {
-		delta *= 0.25f;
+	float landSpeed = -( vel + t * acc );
+	float normalScale = 1.0f;
+	if ( physicsObj.GetNumContacts() > 0 ) {
+		normalScale = physicsObj.GetContact( 0 ).normal * -gravityNormal;
 	}
-	if ( waterLevel == WATERLEVEL_FEET ) {
-		delta *= 0.5f;
-	}
+	delta = landSpeed * normalScale;
 
-	if ( delta < 1.0f ) {
-		return;
-	}
+	const float VELOCITY_LAND_HARD = 1400.0f;
+	const float VELOCITY_LAND_MEDIUM = 1280.0f;
+	const float VELOCITY_LAND_LIGHT = 720.0f;
+	const float VELOCITY_LAND_SOFT = 80.0f;
 
-	// allow falling a bit further for multiplayer
-	if ( gameLocal.isMultiplayer ) {
-		fatalDelta	= 75.0f;
-		hardDelta	= 50.0f;
-	} else {
-		fatalDelta	= 65.0f;
-		hardDelta	= 45.0f;
-	}
-
-	if ( delta > fatalDelta ) {
+	if ( landSpeed > VELOCITY_LAND_HARD ) {
 		AI_HARDLANDING = true;
 		landChange = -32;
-		landTime = gameLocal.time;
-		if ( !noDamage ) {
-			pain_debounce_time = gameLocal.time + pain_delay + 1;  // ignore pain since we'll play our landing anim
-			Damage( NULL, NULL, idVec3( 0, 0, -1 ), "damage_fatalfall", 1.0f, 0 );
-		}
-	} else if ( delta > hardDelta ) {
+	} else if ( landSpeed > VELOCITY_LAND_MEDIUM ) {
 		AI_HARDLANDING = true;
-		landChange	= -24;
-		landTime	= gameLocal.time;
-		if ( !noDamage ) {
-			pain_debounce_time = gameLocal.time + pain_delay + 1;  // ignore pain since we'll play our landing anim
-			Damage( NULL, NULL, idVec3( 0, 0, -1 ), "damage_hardfall", 1.0f, 0 );
-		}
-	} else if ( delta > 30 ) {
+		landChange = -24;
+	} else if ( landSpeed > VELOCITY_LAND_LIGHT ) {
 		AI_HARDLANDING = true;
-		landChange	= -16;
-		landTime	= gameLocal.time;
-		if ( !noDamage ) {
-			pain_debounce_time = gameLocal.time + pain_delay + 1;  // ignore pain since we'll play our landing anim
-			Damage( NULL, NULL, idVec3( 0, 0, -1 ), "damage_softfall", 1.0f, 0 );
-		}
-	} else if ( delta > 7 ) {
+		landChange = -16;
+	} else if ( landSpeed > VELOCITY_LAND_SOFT ) {
 		AI_SOFTLANDING = true;
-		landChange	= -8;
-		landTime	= gameLocal.time;
-	} else if ( delta > 3 ) {
-		// just walk on
+		landChange = -8;
+	} else {
+		return;
+	}
+	pain_debounce_time = gameLocal.time + pain_delay + 1;
+	landTime = gameLocal.time;
+
+	if ( noDamage ) {
+		return;
+	}
+	if ( delta > VELOCITY_LAND_HARD ) {
+		Damage( NULL, NULL, idVec3( 0, 0, -1 ), "damage_fatalfall", 1.0f, 0 );
+	} else if ( delta > VELOCITY_LAND_MEDIUM ) {
+		Damage( NULL, NULL, idVec3( 0, 0, -1 ), "damage_hardfall", 1.0f, 0 );
+	} else if ( delta > VELOCITY_LAND_LIGHT ) {
+		Damage( NULL, NULL, idVec3( 0, 0, -1 ), "damage_softfall", 1.0f, 0 );
 	}
 }
 
@@ -4748,6 +4853,12 @@ void idPlayer::BobCycle( const idVec3 &pushVelocity ) {
 	// do not evaluate the bob for other clients
 	// when doing a spectate follow, don't do any weapon bobbing
 	if ( gameLocal.isClient && entityNumber != gameLocal.localClientNum ) {
+		viewBobAngles.Zero();
+		viewBob.Zero();
+		return;
+	}
+
+	if ( pm_skipBob.GetBool() ) {
 		viewBobAngles.Zero();
 		viewBob.Zero();
 		return;
@@ -4887,7 +4998,7 @@ void idPlayer::UpdateViewAngles( void ) {
 	int i;
 	idAngles delta;
 
-	if ( !noclip && ( gameLocal.inCinematic || privateCameraView || gameLocal.GetCamera() || influenceActive == INFLUENCE_LEVEL2 || objectiveSystemOpen ) ) {
+	if ( !noclip && ( gameLocal.inCinematic || privateCameraView || gameLocal.GetCamera() || influenceActive == INFLUENCE_LEVEL2 || objectiveSystemOpen || Etqw_PlayerTurningFrozen( this ) ) ) {
 		// no view changes at all, but we still want to update the deltas or else when
 		// we get out of this mode, our view will snap to a kind of random angle
 		UpdateDeltaViewAngles( viewAngles );
@@ -4905,6 +5016,8 @@ void idPlayer::UpdateViewAngles( void ) {
 		}
 		return;
 	}
+
+	idAngles oldViewAngles = viewAngles;
 
 	// circularly clamp the angles with deltas
 	for ( i = 0; i < 3; i++ ) {
@@ -4936,12 +5049,21 @@ void idPlayer::UpdateViewAngles( void ) {
 			// don't let the player look up more than 89 degrees
 			viewAngles.pitch = pm_minviewpitch.GetFloat();
 		}
+		Etqw_PlayerClampProneAngles( this, viewAngles, oldViewAngles );
+	}
+
+	etqwScriptEntity* scriptProxy = Etqw_PlayerScriptProxy( this );
+	if ( scriptProxy != NULL ) {
+		scriptProxy->ClampPlayerViewAngles( this, oldViewAngles );
+	} else if ( weapon.GetEntity() != NULL && GetBindMaster() == NULL ) {
+		weapon.GetEntity()->EtqwUpdateSpreadFromView( physicsObj.GetLinearVelocity(), viewAngles, oldViewAngles );
 	}
 
 	UpdateDeltaViewAngles( viewAngles );
 
 	// orient the model towards the direction we're looking
 	SetAngles( idAngles( 0, viewAngles.yaw, 0 ) );
+	Etqw_PlayerOrientModel( this, viewAxis );
 
 	// save in the log for analyzing weapon angle offsets
 	loggedViewAngles[ gameLocal.framenum & (NUM_LOGGED_VIEW_ANGLES-1) ] = viewAngles;
@@ -5044,8 +5166,7 @@ void idPlayer::SetCurrentHeartRate( void ) {
 
 		pct += (float)zeroVol;
 
-		if ( pct != zeroVol ) {
-			StartSound( "snd_heartbeat", SND_CHANNEL_HEART, SSF_PRIVATE_SOUND, false, NULL );
+		if ( pct != zeroVol && StartSound( "snd_heartbeat", SND_CHANNEL_HEART, SSF_PRIVATE_SOUND, false, NULL ) && refSound.referenceSound ) {
 			// modify just this channel to a custom volume
 			soundShaderParms_t	parms;
 			memset( &parms, 0, sizeof( parms ) );
@@ -5540,6 +5661,10 @@ void idPlayer::UseVehicle( void ) {
 	idVec3 start, end;
 	idEntity *ent;
 
+	if ( Etqw_PlayerUseVehicle( this ) ) {
+		return;
+	}
+
 	if ( GetBindMaster() && GetBindMaster()->IsType( idAFEntity_Vehicle::Type ) ) {
 		Show();
 		static_cast<idAFEntity_Vehicle*>(GetBindMaster())->Use( this );
@@ -5575,8 +5700,26 @@ void idPlayer::PerformImpulse( int impulse ) {
 		ClientSendEvent( EVENT_IMPULSE, &msg );
 	}
 
+	if ( ( impulse == IMPULSE_14 || impulse == IMPULSE_15 ) && Etqw_PlayerWeaponWheel( this, impulse == IMPULSE_14 ) ) {
+		return;
+	}
+
+	if ( ( impulse == IMPULSE_14 || impulse == IMPULSE_15 ) && UI_HookPassiveWeaponSwitch( this ) ) {
+		if ( impulse == IMPULSE_14 ) {
+			NextWeapon();
+		} else {
+			PrevWeapon();
+		}
+		return;
+	}
+
+	if ( impulse >= IMPULSE_0 && impulse <= IMPULSE_12 && Etqw_PlayerVehicleSelectWeapon( this, impulse - IMPULSE_0 ) ) {
+		return;
+	}
+
 	if ( impulse >= IMPULSE_0 && impulse <= IMPULSE_12 ) {
 		SelectWeapon( impulse, false );
+		UI_HookDirectWeaponSelect( this );
 		return;
 	}
 
@@ -5594,6 +5737,10 @@ void idPlayer::PerformImpulse( int impulse ) {
 			break;
 		}
 		case IMPULSE_17: {
+			if ( Etqw_GetRules() != NULL ) {
+				Etqw_TogglePlayerReady( this );
+				break;
+			}
 			if ( gameLocal.isClient || entityNumber == gameLocal.localClientNum ) {
 				gameLocal.mpGame.ToggleReady();
 			}
@@ -5640,7 +5787,35 @@ void idPlayer::PerformImpulse( int impulse ) {
 			break;
 		}
 		case IMPULSE_40: {
+			Etqw_PlayerActivatePressed( this );
+			if ( Etqw_PlayerDeployActive( this ) ) {
+				break;
+			}
+			if ( weapon.GetEntity() && ( usercmd.buttons & BUTTON_ZOOM ) && weapon.GetEntity()->EtqwCycleZoom() ) {
+				break;
+			}
 			UseVehicle();
+			break;
+		}
+		case IMPULSE_42: {
+			if ( Etqw_PlayerVehicleSwapPosition( this ) ) {
+				break;
+			}
+			Etqw_PlayerActivatePressed( this );
+			if ( weapon.GetEntity() && ( usercmd.buttons & BUTTON_ZOOM ) && weapon.GetEntity()->EtqwCycleZoom() ) {
+				break;
+			}
+			if ( !gameLocal.isClient ) {
+				Etqw_PlayerActivate( this );
+			}
+			break;
+		}
+		case IMPULSE_41: {
+			Etqw_PlayerVehicleCamera( this );
+			break;
+		}
+		case IMPULSE_43: {
+			Etqw_PlayerTryProne( this );
 			break;
 		}
 	}
@@ -5671,7 +5846,9 @@ idPlayer::EvaluateControls
 */
 void idPlayer::EvaluateControls( void ) {
 	// check for respawning
-	if ( health <= 0 ) {
+	if ( Etqw_GetRules() != NULL ) {
+		Etqw_PlayerEvaluateRespawn( this );
+	} else if ( health <= 0 ) {
 		if ( ( gameLocal.time > minRespawnTime ) && ( usercmd.buttons & BUTTON_ATTACK ) ) {
 			forceRespawn = true;
 		} else if ( gameLocal.time > maxRespawnTime ) {
@@ -5680,7 +5857,7 @@ void idPlayer::EvaluateControls( void ) {
 	}
 
 	// in MP, idMultiplayerGame decides spawns
-	if ( forceRespawn && !gameLocal.isMultiplayer && !g_testDeath.GetBool() ) {
+	if ( forceRespawn && !gameLocal.isMultiplayer && !g_testDeath.GetBool() && Etqw_GetRules() == NULL ) {
 		// in single player, we let the session handle restarting the level or loading a game
 		gameLocal.sessionCommand = "died";
 	}
@@ -5705,53 +5882,22 @@ idPlayer::AdjustSpeed
 ==============
 */
 void idPlayer::AdjustSpeed( void ) {
-	float speed;
-	float rate;
+	float speedFwd;
+	float speedBack;
+	float speedSide;
+	float crouchSpeed = pm_crouchspeed.GetFloat();
 
 	if ( spectating ) {
-		speed = pm_spectatespeed.GetFloat();
+		speedFwd = speedBack = speedSide = pm_spectatespeed.GetFloat();
 		bobFrac = 0.0f;
 	} else if ( noclip ) {
-		speed = pm_noclipspeed.GetFloat();
+		speedFwd = speedBack = speedSide = pm_noclipspeed.GetFloat();
 		bobFrac = 0.0f;
-	} else if ( !physicsObj.OnLadder() && ( usercmd.buttons & BUTTON_RUN ) && ( usercmd.forwardmove || usercmd.rightmove ) && ( usercmd.upmove >= 0 ) ) {
-		if ( !gameLocal.isMultiplayer && !physicsObj.IsCrouching() && !PowerUpActive( ADRENALINE ) ) {
-			stamina -= MS2SEC( gameLocal.msec );
-		}
-		if ( stamina < 0 ) {
-			stamina = 0;
-		}
-		if ( ( !pm_stamina.GetFloat() ) || ( stamina > pm_staminathreshold.GetFloat() ) ) {
-			bobFrac = 1.0f;
-		} else if ( pm_staminathreshold.GetFloat() <= 0.0001f ) {
-			bobFrac = 0.0f;
-		} else {
-			bobFrac = stamina / pm_staminathreshold.GetFloat();
-		}
-		speed = pm_walkspeed.GetFloat() * ( 1.0f - bobFrac ) + pm_runspeed.GetFloat() * bobFrac;
 	} else {
-		rate = pm_staminarate.GetFloat();
-
-		// increase 25% faster when not moving
-		if ( ( usercmd.forwardmove == 0 ) && ( usercmd.rightmove == 0 ) && ( !physicsObj.OnLadder() || ( usercmd.upmove == 0 ) ) ) {
-			 rate *= 1.25f;
-		}
-
-		stamina += rate * MS2SEC( gameLocal.msec );
-		if ( stamina > pm_stamina.GetFloat() ) {
-			stamina = pm_stamina.GetFloat();
-		}
-		speed = pm_walkspeed.GetFloat();
-		bobFrac = 0.0f;
+		Etqw_PlayerAdjustSpeed( this, speedFwd, speedBack, speedSide, crouchSpeed, bobFrac );
 	}
 
-	speed *= PowerUpModifier(SPEED);
-
-	if ( influenceActive == INFLUENCE_LEVEL3 ) {
-		speed *= 0.33f;
-	}
-
-	physicsObj.SetSpeed( speed, pm_crouchspeed.GetFloat() );
+	physicsObj.SetSpeed( speedFwd, speedBack, speedSide, crouchSpeed, pm_pronespeed.GetFloat() );
 }
 
 /*
@@ -5961,18 +6107,23 @@ void idPlayer::Move( void ) {
 
 	if ( noclip ) {
 		physicsObj.SetContents( 0 );
+		physicsObj.SetContents( 0, 1 );
 		physicsObj.SetMovementType( PM_NOCLIP );
 	} else if ( spectating ) {
 		physicsObj.SetContents( 0 );
+		physicsObj.SetContents( 0, 1 );
 		physicsObj.SetMovementType( PM_SPECTATOR );
 	} else if ( health <= 0 ) {
 		physicsObj.SetContents( CONTENTS_CORPSE | CONTENTS_MONSTERCLIP );
+		physicsObj.SetContents( 0, 1 );
 		physicsObj.SetMovementType( PM_DEAD );
-	} else if ( gameLocal.inCinematic || gameLocal.GetCamera() || privateCameraView || ( influenceActive == INFLUENCE_LEVEL2 ) ) {
+	} else if ( gameLocal.inCinematic || gameLocal.GetCamera() || privateCameraView || ( influenceActive == INFLUENCE_LEVEL2 ) || Etqw_PlayerTeleporting( this ) ) {
 		physicsObj.SetContents( CONTENTS_BODY );
+		physicsObj.SetContents( CONTENTS_RENDERMODEL, 1 );
 		physicsObj.SetMovementType( PM_FREEZE );
 	} else {
 		physicsObj.SetContents( CONTENTS_BODY );
+		physicsObj.SetContents( CONTENTS_RENDERMODEL, 1 );
 		physicsObj.SetMovementType( PM_NORMAL );
 	}
 
@@ -6006,7 +6157,7 @@ void idPlayer::Move( void ) {
 		newEyeOffset = pm_normalviewheight.GetFloat();
 	}
 
-	if ( EyeHeight() != newEyeOffset ) {
+	if ( !Etqw_PlayerUpdateStanceEye( this, newEyeOffset ) && EyeHeight() != newEyeOffset ) {
 		if ( spectating ) {
 			SetEyeHeight( newEyeOffset );
 		} else {
@@ -6169,7 +6320,7 @@ void idPlayer::UpdateDeathSkin( bool state_hitch ) {
 			deathClearContentsTime = 0;
 		}
 	} else {
-		renderEntity.noShadow = false;
+		renderEntity.noShadow = spawnArgs.GetBool( "etqw_no_shadow" );
 		renderEntity.shaderParms[ SHADERPARM_TIME_OF_DEATH ] = 0.0f;
 		UpdateVisuals();
 		doingDeathSkin = false;
@@ -6219,6 +6370,14 @@ void idPlayer::Think( void ) {
 	usercmd = gameLocal.usercmds[ entityNumber ];
 	buttonMask &= usercmd.buttons;
 	usercmd.buttons &= ~buttonMask;
+	Etqw_MenusFilterUsercmd( this );
+	UI_HookPlayerThink( this );
+
+	if ( Etqw_PlayerRemoteCamera( this ) != NULL ) {
+		usercmd.forwardmove = 0;
+		usercmd.rightmove = 0;
+		usercmd.upmove = 0;
+	}
 
 	if ( gameLocal.inCinematic && gameLocal.skipCinematic ) {
 		return;
@@ -6289,12 +6448,20 @@ void idPlayer::Think( void ) {
 
 	EvaluateControls();
 
+	if ( !gameLocal.isClient && ( usercmd.flags & UCF_ACTIVATE ) && ( oldCmd.flags & UCF_ACTIVATE ) ) {
+		Etqw_PlayerActivateHeld( this );
+	}
+
 	if ( !af.IsActive() ) {
 		AdjustBodyAngles();
 		CopyJointsFromBodyToHead();
 	}
 
 	Move();
+
+	if ( !gameLocal.isClient && Etqw_PlayerProxy( this ) == NULL && !physicsObj.HasGroundContacts() && usercmd.upmove > 0 ) {
+		Etqw_PlayerJumpHeld( this );
+	}
 
 	if ( !g_stopTime.GetBool() ) {
 
@@ -6324,6 +6491,9 @@ void idPlayer::Think( void ) {
 
 		// update player script
 		UpdateScript();
+
+		Etqw_PlayerUpdateConditions( this );
+		Etqw_PlayerUpdateAnimPrefixes( this );
 
 		// service animations
 		if ( !spectating && !af.IsActive() && !gameLocal.inCinematic ) {
@@ -6401,6 +6571,7 @@ void idPlayer::Think( void ) {
 
 		UpdateDamageEffects();
 
+		EtqwUpdateCombatModel();
 		LinkCombat();
 
 		playerView.CalculateShake();
@@ -6473,6 +6644,9 @@ void idPlayer::Kill( bool delayRespawn, bool nodamage ) {
 			forceRespawn = true;
 		} else {
 			Damage( this, this, vec3_origin, "damage_suicide", 1.0f, INVALID_JOINT );
+			if ( Etqw_GetRules() != NULL ) {
+				EtqwForceRespawn( false );
+			}
 			if ( delayRespawn ) {
 				forceRespawn = false;
 				int delay = spawnArgs.GetFloat( "respawn_delay" );
@@ -6507,7 +6681,7 @@ void idPlayer::Killed( idEntity *inflictor, idEntity *attacker, int damage, cons
 	heartInfo.Init( 0, 0, 0, BASE_HEARTRATE );
 	AdjustHeartRate( DEAD_HEARTRATE, 10.0f, 0.0f, true );
 
-	if ( !g_testDeath.GetBool() ) {
+	if ( !g_testDeath.GetBool() && Etqw_GetRules() == NULL ) {
 		playerView.Fade( colorBlack, 12000 );
 	}
 
@@ -6567,6 +6741,10 @@ void idPlayer::Killed( idEntity *inflictor, idEntity *attacker, int damage, cons
 	UpdateVisuals();
 
 	isChatting = false;
+
+	if ( Etqw_GetRules() != NULL ) {
+		Etqw_PlayerKilled( this, inflictor, attacker, damage, dir, location );
+	}
 }
 
 /*
@@ -6739,6 +6917,10 @@ void idPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
 		return;
 	}
 
+	if ( Etqw_PlayerIsInvulnerable( this ) && idStr::Icmp( damageDefName, "damage_suicide" ) != 0 ) {
+		return;
+	}
+
 	if ( !inflictor ) {
 		inflictor = gameLocal.world;
 	}
@@ -6758,6 +6940,11 @@ void idPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
 
 	const idDeclEntityDef *damageDef = gameLocal.FindEntityDef( damageDefName, false );
 	if ( !damageDef ) {
+		const etqwDamage_t *etqwDamage = Etqw_FindDamage( damageDefName );
+		if ( etqwDamage != NULL ) {
+			Etqw_ApplyDamage( this, inflictor, attacker, dir, etqwDamage, damageScale, NULL );
+			return;
+		}
 		gameLocal.Warning( "Unknown damageDef '%s'", damageDefName );
 		return;
 	}
@@ -6780,7 +6967,7 @@ void idPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
 
 		kick = dir;
 		kick.Normalize();
-		kick *= g_knockback.GetFloat() * knockback * attackerPushScale / 200.0f;
+		kick *= g_knockback.GetFloat() * knockback * attackerPushScale;
 		physicsObj.SetLinearVelocity( physicsObj.GetLinearVelocity() + kick );
 
 		// set the timer so that the player can't cancel out the movement immediately
@@ -6844,6 +7031,7 @@ void idPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
 			damage = 1;
 		}
 
+		int oldHealth = health;
 		health -= damage;
 
 		if ( health <= 0 ) {
@@ -6855,7 +7043,9 @@ void idPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
 			isTelefragged = damageDef->dict.GetBool( "telefrag" );
 
 			lastDmgTime = gameLocal.time;
-			Killed( inflictor, attacker, damage, dir, location );
+			if ( oldHealth > 0 || Etqw_GetRules() == NULL ) {
+				Killed( inflictor, attacker, damage, dir, location );
+			}
 
 		} else {
 			// force a blink
@@ -6863,6 +7053,9 @@ void idPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
 
 			// let the anim script know we took damage
 			AI_PAIN = Pain( inflictor, attacker, damage, dir, location );
+			if ( Etqw_GetRules() != NULL ) {
+				Etqw_PlayerPain( this, inflictor, attacker, damage, dir, location, damageDef->dict );
+			}
 			if ( !g_testDeath.GetBool() ) {
 				lastDmgTime = gameLocal.time;
 			}
@@ -6881,6 +7074,8 @@ void idPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
 	lastDamageDef = damageDef->Index();
 	lastDamageDir = damage_from;
 	lastDamageLocation = location;
+
+	UI_HookPlayerDamaged( this );
 }
 
 /*
@@ -6988,9 +7183,24 @@ float idPlayer::CalcFov( bool honorZoom ) {
 	}
 
 	if ( zoomFov.IsDone( gameLocal.time ) ) {
-		fov = ( honorZoom && usercmd.buttons & BUTTON_ZOOM ) && weapon.GetEntity() ? weapon.GetEntity()->GetZoomFov() : DefaultFov();
+		fov = ( honorZoom && usercmd.buttons & BUTTON_ZOOM ) && weapon.GetEntity() && weapon.GetEntity()->GetZoomFov() > 0 ? weapon.GetEntity()->GetZoomFov() : DefaultFov();
 	} else {
 		fov = zoomFov.GetCurrentValue( gameLocal.time );
+	}
+
+	float moduleFov;
+	if ( UI_HookModuleFov( this, moduleFov ) ) {
+		fov = moduleFov;
+	} else if ( honorZoom && weapon.GetEntity() && weapon.GetEntity()->EtqwScriptFov() > 0.0f ) {
+		fov = weapon.GetEntity()->EtqwScriptFov();
+	}
+
+	etqwScriptEntity *scriptProxy = Etqw_PlayerScriptProxy( this );
+	idVec3 proxyOrigin;
+	idMat3 proxyAxis;
+	float proxyFov;
+	if ( scriptProxy != NULL && scriptProxy->GetPlayerView( this, proxyOrigin, proxyAxis, proxyFov ) ) {
+		fov = proxyFov;
 	}
 
 	// bound normal viewsize
@@ -7246,7 +7456,7 @@ idVec3 idPlayer::GetEyePosition( void ) const {
 	} else {
 		org = GetPhysics()->GetOrigin();
 	}
-	return org + ( GetPhysics()->GetGravityNormal() * -eyeOffset.z );
+	return org + ( GetPhysics()->GetGravityNormal() * -eyeOffset.z ) + viewAxis[ 0 ] * Etqw_PlayerEyeForward( this );
 }
 
 /*
@@ -7264,9 +7474,11 @@ void idPlayer::GetViewPos( idVec3 &origin, idMat3 &axis ) const {
 		angles.pitch = -15;
 		axis = angles.ToMat3();
 		origin = GetEyePosition();
-	} else {
+	} else if ( !Etqw_PlayerTeleportView( this, origin, axis ) ) {
 		origin = GetEyePosition() + viewBob;
-		angles = viewAngles + viewBobAngles + playerView.AngleOffset();
+		angles = viewAngles;
+		Etqw_PlayerLeanView( this, origin, angles );
+		angles += viewBobAngles + playerView.AngleOffset();
 
 		axis = angles.ToMat3() * physicsObj.GetGravityAxis();
 
@@ -7356,7 +7568,12 @@ void idPlayer::CalculateRenderView( void ) {
 			gameLocal.GetCamera()->GetViewParms( renderView );
 		}
 	} else {
-		if ( g_stopTime.GetBool() ) {
+		float vehicleFovX, vehicleFovY;
+		bool vehicleThirdPerson = false;
+		gameLocal.CalcFov( CalcFov( true ), vehicleFovX, vehicleFovY );
+		if ( Etqw_PlayerVehicleView( this, renderView->vieworg, renderView->viewaxis, vehicleFovX, vehicleFovY, vehicleThirdPerson ) ) {
+			renderView->viewID = vehicleThirdPerson ? 0 : entityNumber + 1;
+		} else if ( g_stopTime.GetBool() ) {
 			renderView->vieworg = firstPersonViewOrigin;
 			renderView->viewaxis = firstPersonViewAxis;
 
@@ -7365,6 +7582,10 @@ void idPlayer::CalculateRenderView( void ) {
 				// allow the right player view weapons
 				renderView->viewID = entityNumber + 1;
 			}
+		} else if ( Etqw_PlayerRemoteCameraView( this, renderView->vieworg, renderView->viewaxis ) ) {
+			renderView->viewID = 0;
+		} else if ( Etqw_PlayerDeployActive( this ) ) {
+			OffsetThirdPersonView( pm_deployThirdPersonAngle.GetFloat(), pm_deployThirdPersonRange.GetFloat(), pm_deployThirdPersonHeight.GetFloat(), true );
 		} else if ( pm_thirdPerson.GetBool() ) {
 			OffsetThirdPersonView( pm_thirdPersonAngle.GetFloat(), pm_thirdPersonRange.GetFloat(), pm_thirdPersonHeight.GetFloat(), pm_thirdPersonClip.GetBool() );
 		} else if ( pm_thirdPersonDeath.GetBool() ) {
@@ -7390,6 +7611,8 @@ void idPlayer::CalculateRenderView( void ) {
 	if ( g_showviewpos.GetBool() ) {
 		gameLocal.Printf( "%s : %s\n", renderView->vieworg.ToString(), renderView->viewaxis.ToAngles().ToString() );
 	}
+
+	Etqw_PlayerUpdateSight( this, renderView );
 }
 
 /*
@@ -7825,6 +8048,8 @@ void idPlayer::ClientPredictionThink( void ) {
 
 	buttonMask &= usercmd.buttons;
 	usercmd.buttons &= ~buttonMask;
+	Etqw_MenusFilterUsercmd( this );
+	UI_HookPlayerThink( this );
 
 	if ( objectiveSystemOpen ) {
 		usercmd.forwardmove = 0;
@@ -7871,6 +8096,11 @@ void idPlayer::ClientPredictionThink( void ) {
 
 	// update GUIs, Items, and character interactions
 	UpdateFocus();
+
+	if ( gameLocal.isNewFrame ) {
+		Etqw_PlayerUpdateConditions( this );
+		Etqw_PlayerUpdateAnimPrefixes( this );
+	}
 
 	// service animations
 	if ( !spectating && !af.IsActive() ) {
@@ -7944,6 +8174,7 @@ void idPlayer::ClientPredictionThink( void ) {
 
 	UpdateDamageEffects();
 
+	EtqwUpdateCombatModel();
 	LinkCombat();
 
 	if ( gameLocal.isNewFrame && entityNumber == gameLocal.localClientNum ) {
@@ -7957,6 +8188,9 @@ idPlayer::GetPhysicsToVisualTransform
 ================
 */
 bool idPlayer::GetPhysicsToVisualTransform( idVec3 &origin, idMat3 &axis ) {
+	if ( Etqw_PlayerRiderTransform( this, origin, axis ) ) {
+		return true;
+	}
 	if ( af.IsActive() ) {
 		af.GetPhysicsToVisualTransform( origin, axis );
 		return true;
@@ -7964,10 +8198,10 @@ bool idPlayer::GetPhysicsToVisualTransform( idVec3 &origin, idMat3 &axis ) {
 
 	// smoothen the rendered origin and angles of other clients
 	// smooth self origin if snapshots are telling us prediction is off
-	if ( gameLocal.isClient && gameLocal.framenum >= smoothedFrame && ( entityNumber != gameLocal.localClientNum || selfSmooth ) ) {
+	if ( gameLocal.isClient && gameLocal.framenum >= smoothedFrame && ( entityNumber != gameLocal.localClientNum || selfSmooth ) && !Etqw_SnapshotInterpolated( this ) ) {
 		// render origin and axis
 		idMat3 renderAxis = viewAxis * GetPhysics()->GetAxis();
-		idVec3 renderOrigin = GetPhysics()->GetOrigin() + modelOffset * renderAxis;
+		idVec3 renderOrigin = GetPhysics()->GetOrigin() + ( modelOffset + Etqw_PlayerProneModelOffset( this ) ) * renderAxis;
 
 		// update the smoothed origin
 		if ( !smoothedOriginUpdated ) {
@@ -7993,7 +8227,7 @@ bool idPlayer::GetPhysicsToVisualTransform( idVec3 &origin, idMat3 &axis ) {
 	} else {
 
 		axis = viewAxis;
-		origin = modelOffset;
+		origin = modelOffset + Etqw_PlayerProneModelOffset( this );
 	}
 	return true;
 }
@@ -8048,6 +8282,10 @@ void idPlayer::WriteToSnapshot( idBitMsgDelta &msg ) const {
 	msg.WriteBits( weaponGone, 1 );
 	msg.WriteBits( isLagged, 1 );
 	msg.WriteBits( isChatting, 1 );
+	msg.WriteBits( forceRespawn, 1 );
+	Etqw_PlayerWriteMoveSnapshot( this, msg );
+	Etqw_HudWriteScore( entityNumber, msg );
+	Etqw_ProficiencyWriteSnapshot( this, msg );
 }
 
 /*
@@ -8085,6 +8323,10 @@ void idPlayer::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	weaponGone = msg.ReadBits( 1 ) != 0;
 	isLagged = msg.ReadBits( 1 ) != 0;
 	isChatting = msg.ReadBits( 1 ) != 0;
+	forceRespawn = msg.ReadBits( 1 ) != 0;
+	const bool revived = Etqw_PlayerReadMoveSnapshot( this, msg );
+	Etqw_HudReadScore( entityNumber, msg );
+	Etqw_ProficiencyReadSnapshot( this, msg );
 
 	// no msg reading below this
 
@@ -8125,9 +8367,11 @@ void idPlayer::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 		if ( weapon.GetEntity() ) {
 			weapon.GetEntity()->OwnerDied();
 		}
+		Etqw_PlayerCallAnimScript( this, "EnterAnimState_Death" );
 	} else if ( oldHealth <= 0 && health > 0 ) {
 		// respawn
 		Init();
+		Etqw_PlayerCallAnimScript( this, revived ? "EnterAnimState_Revive" : "EnterAnimState_Idle" );
 		StopRagdoll();
 		SetPhysics( &physicsObj );
 		physicsObj.EnableClip();
@@ -8137,10 +8381,13 @@ void idPlayer::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 			lastDmgTime = gameLocal.time;
 		} else {
 			// damage feedback
-			const idDeclEntityDef *def = static_cast<const idDeclEntityDef *>( declManager->DeclByIndex( DECL_ENTITYDEF, lastDamageDef, false ) );
+			const idDeclEntityDef *def = lastDamageDef >= 0 ? static_cast<const idDeclEntityDef *>( declManager->DeclByIndex( DECL_ENTITYDEF, lastDamageDef, false ) ) : NULL;
 			if ( def ) {
 				playerView.DamageImpulse( lastDamageDir * viewAxis.Transpose(), &def->dict );
 				AI_PAIN = Pain( NULL, NULL, oldHealth - health, lastDamageDir, lastDamageLocation );
+				if ( Etqw_GetRules() != NULL ) {
+					Etqw_PlayerPain( this, NULL, NULL, oldHealth - health, lastDamageDir, -1, def->dict );
+				}
 				lastDmgTime = gameLocal.time;
 			} else {
 				common->Warning( "NET: no damage def for damage feedback '%d'\n", lastDamageDef );
@@ -8508,7 +8755,7 @@ idPlayer::UpdatePlayerIcons
 */
 void idPlayer::UpdatePlayerIcons( void ) {
 	int time = networkSystem->ServerGetClientTimeSinceLastPacket( entityNumber );
-	if ( time > cvarSystem->GetCVarInteger( "net_clientMaxPrediction" ) ) {
+	if ( !Etqw_IsBot( entityNumber ) && time > cvarSystem->GetCVarInteger( "net_clientMaxPrediction" ) ) {
 		isLagged = true;
 	} else {
 		isLagged = false;
@@ -8544,5 +8791,5 @@ idPlayer::NeedsIcon
 */
 bool idPlayer::NeedsIcon( void ) {
 	// local clients don't render their own icons... they're only info for other clients
-	return entityNumber != gameLocal.localClientNum && ( isLagged || isChatting );
+	return etqwGameTeam == NULL && entityNumber != gameLocal.localClientNum && ( isLagged || isChatting );
 }

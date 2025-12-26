@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Player.h"
 
 #include "PlayerView.h"
+#include "etqw/EtqwEntities.h"
 
 const int IMPULSE_DELAY = 150;
 /*
@@ -453,7 +454,10 @@ void idPlayerView::SingleView( idUserInterface *hud, const renderView_t *view ) 
 	renderView_t	hackedView = *view;
 	hackedView.viewaxis = hackedView.viewaxis * ShakeAxis();
 
+	const char *viewSkin = player->spawnArgs.GetString( "etqw_view_skin" );
+	renderSystem->SetViewSkin( viewSkin[ 0 ] != '\0' ? declManager->FindSkin( viewSkin, false ) : NULL );
 	gameRenderWorld->RenderScene( &hackedView );
+	renderSystem->SetViewSkin( NULL );
 
 	if ( player->spectating ) {
 		return;
@@ -483,7 +487,7 @@ void idPlayerView::SingleView( idUserInterface *hud, const renderView_t *view ) 
 		// armor impulse feedback
 		float	armorPulse = ( gameLocal.time - player->lastArmorPulse ) / 250.0f;
 
-		if ( armorPulse > 0.0f && armorPulse < 1.0f ) {
+		if ( armorPulse > 0.0f && armorPulse < 1.0f && !armorMaterial->IsImplicit() ) {
 			renderSystem->SetColor4( 1, 1, 1, 1.0 - armorPulse );
 			renderSystem->DrawStretchPic( 0, 0, 640, 480, 0, 0, 1, 1, armorMaterial );
 		}
@@ -504,7 +508,7 @@ void idPlayerView::SingleView( idUserInterface *hud, const renderView_t *view ) 
 			alpha = 1.0f;
 		}
 
-		if ( alpha < 1.0f  ) {
+		if ( alpha < 1.0f && !tunnelMaterial->IsImplicit() ) {
 			renderSystem->SetColor4( ( player->health <= 0.0f ) ? MS2SEC( gameLocal.time ) : lastDamageTime, 1.0f, 1.0f, ( player->health <= 0.0f ) ? 0.0f : alpha );
 			renderSystem->DrawStretchPic( 0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 0.0f, 1.0f, 1.0f, tunnelMaterial );
 		}
@@ -703,7 +707,8 @@ idPlayerView::RenderPlayerView
 ===================
 */
 void idPlayerView::RenderPlayerView( idUserInterface *hud ) {
-	const renderView_t *view = player->GetRenderView();
+	renderView_t interpolatedView;
+	const renderView_t *view = Etqw_InterpolatedView( player, interpolatedView );
 
 	if ( g_skipViewEffects.GetBool() ) {
 		SingleView( hud, view );
