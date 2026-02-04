@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "SmokeParticles.h"
 
 #include "Item.h"
+#include "etqw/EtqwPlayer.h"
 
 /*
 ===============================================================================
@@ -359,6 +360,23 @@ idItem::Pickup
 ================
 */
 bool idItem::Pickup( idPlayer *player ) {
+
+	const char *package = spawnArgs.GetString( "pck_items" );
+	if ( package[ 0 ] != '\0' ) {
+		if ( !Etqw_ItemGiveToPlayer( this, player, package ) ) {
+			return false;
+		}
+		if ( gameLocal.isServer ) {
+			ServerSendEvent( EVENT_PICKUP, NULL, false, -1 );
+		}
+		int length = 0;
+		StartSound( "snd_acquire", SND_CHANNEL_ITEM, 0, false, &length );
+		PostEventMS( &EV_Remove, length + SEC2MS( 1.0f ) );
+		GetPhysics()->SetContents( 0 );
+		Hide();
+		Etqw_ItemOnPickup( this, player );
+		return true;
+	}
 
 	if ( !GiveToPlayer( player ) ) {
 		return false;
@@ -936,7 +954,9 @@ void idMoveableItem::Spawn( void ) {
 	}
 
 	// load the trace model
-	if ( !collisionModelManager->TrmFromModel( clipModelName, trm ) ) {
+	if ( spawnArgs.FindKey( "mins" ) != NULL && spawnArgs.FindKey( "maxs" ) != NULL && !spawnArgs.GetString( "clipmodel" )[0] ) {
+		trm.SetupBox( idBounds( spawnArgs.GetVector( "mins" ), spawnArgs.GetVector( "maxs" ) ) );
+	} else if ( !collisionModelManager->TrmFromModel( clipModelName, trm ) ) {
 		gameLocal.Error( "idMoveableItem '%s': cannot load collision model %s", name.c_str(), clipModelName.c_str() );
 		return;
 	}

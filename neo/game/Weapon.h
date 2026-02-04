@@ -159,6 +159,119 @@ public:
 	virtual void			ClientPredictionThink( void );
 
 private:
+	bool					etqwNative;
+	int						etqwState;
+	int						etqwStateStart;
+	int						etqwNextFire;
+	int						etqwReserve;
+	float					etqwHeat;
+	bool					etqwOverheated;
+	int						etqwLastThink;
+	bool					etqwAttack;
+	bool					etqwAttackEdge;
+	bool					etqwReloadRequest;
+	bool					etqwRaiseRequest;
+	bool					etqwLowerRequest;
+	bool					etqwZoomed;
+	int						etqwFireRate;
+	int						etqwNumProjectiles;
+	bool					etqwAutomatic;
+	idStr					etqwItemType;
+	jointHandle_t			etqwMuzzleJoint;
+	idVec3					etqwViewOffset;
+	trace_t					etqwMeleeTrace;
+
+	void					EtqwInit( void );
+	void					EtqwThink( void );
+	void					EtqwSetState( int state );
+	bool					EtqwHasAnim( const char *name ) const;
+	bool					EtqwPlayAnim( const char *name, bool loop, int blendFrames = 2 );
+	bool					EtqwAnimDone( void ) const;
+	const char *			EtqwFireAnim( void ) const;
+	void					EtqwFire( void );
+	void					EtqwHitscan( const idVec3 &start, const idVec3 &dir, float range, float dmgPower );
+	void					EtqwLaunchProjectile( const idVec3 &start, const idVec3 &dir );
+	void					EtqwMuzzle( idVec3 &origin, idMat3 &axis );
+
+	bool					etqwGuiSights;
+	bool					etqwGuiSightsLocal;
+	bool					etqwGuiSightsHidden;
+	bool					etqwGuiHeat;
+	bool					etqwGuiEnergy;
+	bool					etqwGuiCooling;
+	bool					etqwGuiProxy;
+	bool					etqwGuiSingleReload;
+
+	bool					EtqwGuiShouldRun( void ) const;
+	void					EtqwGuiInit( void );
+	void					EtqwGuiDestroy( void );
+	void					EtqwGuiThink( void );
+	void					EtqwGuiRaise( void );
+	void					EtqwGuiLower( void );
+	void					EtqwGuiFire( void );
+	void					EtqwGuiReload( bool start );
+	void					EtqwGuiSetSights( bool enabled );
+	void					EtqwGuiLocalSights( bool enabled );
+	void					EtqwGuiHideSights( bool hidden );
+	void					EtqwGuiHeatThread( bool enabled );
+	void					EtqwGuiBecomeView( void );
+	void					EtqwGuiFinishView( void );
+	void					EtqwGuiUpdateCrosshair( void );
+
+public:
+	const char *			EtqwScopeModel( void ) const;
+	bool					EtqwIsZoomed( void ) const { return etqwZoomed; }
+	bool					EtqwCycleZoom( void );
+	void					EtqwSetViewHidden( bool hidden );
+	void					EtqwInstantSwitch( void );
+	int						etqwZoomLevel;
+	bool					etqwViewHidden;
+	float					etqwSpreadCurrent;
+	int						etqwSpreadTime;
+	idEntityPtr< idEntity >	etqwLastTracer;
+	int						etqwTracerCounter;
+	bool					etqwSwayEnabled;
+	float					etqwDriftScale;
+	bool					etqwClampEnabled;
+	idAngles				etqwClampAngles;
+	idStr					etqwStatName;
+	void					EtqwScriptTracer( const idVec3 &end );
+	float					EtqwCurrentSpread( void );
+	float					EtqwSpreadNormalized( void );
+	void					EtqwIncreaseSpread( void );
+	void					EtqwUpdateSpreadFromView( const idVec3& velocity, const idAngles& angles, const idAngles& oldAngles );
+	idInterpolate<float>	etqwScriptFov;
+	float					EtqwScriptFov( void ) const { return etqwScriptFov.GetCurrentValue( MS2SEC( gameLocal.time ) ); }
+
+	struct etqwWeaponScript_s *	etqwScript;
+	bool					EtqwScriptInit( void );
+	void					EtqwScriptUpdate( void );
+	void					EtqwScriptSetFlag( const char *name, bool value );
+	void					EtqwScriptCleanup( void );
+	void					EtqwScriptSetIdealState( const char *state, int blendFrames );
+	void					EtqwScriptSetStatus( int newStatus );
+	float					EtqwScriptPlayAnim( int channel, const char *name, bool cycle );
+	bool					EtqwScriptAnimDone( int blendFrames ) const;
+	void					EtqwScriptSetBlendFrames( int blendFrames ) { animBlendFrames = blendFrames; }
+	int						EtqwScriptGetBlendFrames( void ) const { return animBlendFrames; }
+	int						EtqwScriptAmmoInClip( void ) const { return clipSize > 0 ? ammoClip : EtqwScriptAmmoAvailable(); }
+	void					EtqwScriptAddToClip( int amount );
+	int						EtqwScriptAmmoAvailable( void ) const;
+	int						EtqwScriptClipSize( void ) const { return clipSize; }
+	int						EtqwScriptAmmoRequired( void ) const { return ammoRequired; }
+	void					EtqwScriptUseAmmo( int amount );
+	void					EtqwSetPoolAmmo( const char *pool, int total );
+	void					EtqwScriptLaunchProjectiles( int numProjectiles, float spread, float fuseOffset, float launchPower, float dmgPower );
+	idEntity *				EtqwScriptCreateProjectile( int clipIndex );
+	void					EtqwScriptOwnerDied( void );
+	bool					EtqwScriptMelee( int contentMask, float distance, bool ignoreOwner );
+	bool					EtqwScriptMeleeAttack( float damageScale );
+	const trace_t &			EtqwScriptMeleeTrace( void ) const;
+	void					EtqwScriptHide( bool hidden );
+	idEntity *				EtqwScriptWorldModel( void ) { return worldModel.GetEntity(); }
+	void					EtqwPresentMuzzleFlash( const renderView_t &tic, const renderView_t &drawn );
+
+private:
 	// script control
 	idScriptBool			WEAPON_ATTACK;
 	idScriptBool			WEAPON_RELOAD;
@@ -356,7 +469,7 @@ private:
 };
 
 ID_INLINE bool idWeapon::IsLinked( void ) {
-	return isLinked;
+	return isLinked || etqwNative;
 }
 
 ID_INLINE bool idWeapon::IsWorldModelReady( void ) {

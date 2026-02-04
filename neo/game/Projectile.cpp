@@ -37,6 +37,10 @@ If you have questions concerning this license or the applicable additional terms
 #include "SmokeParticles.h"
 
 #include "Projectile.h"
+#include "bse/BSE.h"
+#include "etqw/EtqwDamage.h"
+#include "etqw/EtqwEntities.h"
+#include "etqw/EtqwTeams.h"
 
 /*
 ===============================================================================
@@ -207,16 +211,11 @@ void idProjectile::Create( idEntity *owner, const idVec3 &start, const idVec3 &d
 	idStr		shaderName;
 	idVec3		light_color;
 	idVec3		light_offset;
-	idVec3		tmp;
 	idMat3		axis;
 
 	Unbind();
 
-	// align z-axis of model with the direction
 	axis = dir.ToMat3();
-	tmp = axis[2];
-	axis[2] = axis[0];
-	axis[0] = -tmp;
 
 	physicsObj.SetOrigin( start );
 	physicsObj.SetAxis( axis );
@@ -224,6 +223,9 @@ void idProjectile::Create( idEntity *owner, const idVec3 &start, const idVec3 &d
 	physicsObj.GetClipModel()->SetOwner( owner );
 
 	this->owner = owner;
+	if ( owner != NULL ) {
+		Etqw_SetEntityTeam( this, owner->etqwGameTeam );
+	}
 
 	memset( &renderLight, 0, sizeof( renderLight ) );
 	shaderName = spawnArgs.GetString( "mtr_light_shader" );
@@ -288,7 +290,7 @@ void idProjectile::Launch( const idVec3 &start, const idVec3 &dir, const idVec3 
 	float			fuse;
 	float			endthrust;
 	idVec3			velocity;
-	idAngles		angular_velocity;
+	idVec3			angular_velocity;
 	float			linear_friction;
 	float			angular_friction;
 	float			contact_friction;
@@ -297,7 +299,6 @@ void idProjectile::Launch( const idVec3 &start, const idVec3 &dir, const idVec3 
 	float			speed;
 	float			gravity;
 	idVec3			gravVec;
-	idVec3			tmp;
 	idMat3			axis;
 	int				contents;
 	int				clipMask;
@@ -314,11 +315,11 @@ void idProjectile::Launch( const idVec3 &start, const idVec3 &dir, const idVec3 
 
 	spawnArgs.GetVector( "velocity", "0 0 0", velocity );
 
-	speed = velocity.Length() * launchPower;
+	speed = velocity.Length() + launchPower;
 
 	damagePower = dmgPower;
 
-	spawnArgs.GetAngles( "angular_velocity", "0 0 0", angular_velocity );
+	spawnArgs.GetVector( "angular_velocity", "0 0 0", angular_velocity );
 
 	linear_friction		= spawnArgs.GetFloat( "linear_friction" );
 	angular_friction	= spawnArgs.GetFloat( "angular_friction" );
@@ -351,11 +352,7 @@ void idProjectile::Launch( const idVec3 &start, const idVec3 &dir, const idVec3 
 
 	Unbind();
 
-	// align z-axis of model with the direction
 	axis = dir.ToMat3();
-	tmp = axis[2];
-	axis[2] = axis[0];
-	axis[0] = -tmp;
 
 	contents = 0;
 	clipMask = MASK_SHOT_RENDERMODEL;
@@ -382,8 +379,8 @@ void idProjectile::Launch( const idVec3 &start, const idVec3 &dir, const idVec3 
 	physicsObj.SetGravity( gravVec * gravity );
 	physicsObj.SetContents( contents );
 	physicsObj.SetClipMask( clipMask );
-	physicsObj.SetLinearVelocity( axis[ 2 ] * speed + pushVelocity );
-	physicsObj.SetAngularVelocity( angular_velocity.ToAngularVelocity() * axis );
+	physicsObj.SetLinearVelocity( axis[ 0 ] * speed + pushVelocity );
+	physicsObj.SetAngularVelocity( DEG2RAD( angular_velocity ) * axis );
 	physicsObj.SetOrigin( start );
 	physicsObj.SetAxis( axis );
 
@@ -420,6 +417,10 @@ void idProjectile::Launch( const idVec3 &start, const idVec3 &dir, const idVec3 
 	if ( *smokeName != '\0' ) {
 		smokeFly = static_cast<const idDeclParticle *>( declManager->FindType( DECL_PARTICLE, smokeName ) );
 		smokeFlyTime = gameLocal.time;
+	}
+
+	if ( GetEtqwScriptObject() == NULL && !spawnArgs.GetBool( "has_thrust" ) ) {
+		BSE_PlayBoundEffect( this, spawnArgs.GetString( "fx_trail" ) );
 	}
 
 	// used for the plasma bolts but may have other uses as well
@@ -591,7 +592,15 @@ bool idProjectile::Collide( const trace_t &collision, const idVec3 &velocity ) {
 		}
 
 		if ( damageDefName[0] != '\0' ) {
+			const idDict *damageDict = gameLocal.FindEntityDefDict( damageDefName, false );
+			if ( damageDict != NULL ) {
+				Etqw_DamageVehicleParts( ent, owner.GetEntity(), damageDict->GetFloat( "damage" ) * damageScale, false, true, collision );
+			}
 			ent->Damage( this, owner.GetEntity(), dir, damageDefName, damageScale, CLIPMODEL_ID_TO_JOINT_HANDLE( collision.c.id ) );
+			ignore = ent;
+		}
+		if ( IsType( etqwProjectile::Type ) ) {
+			Etqw_ApplyDamage( ent, this, owner.GetEntity(), dir, Etqw_FindDamage( spawnArgs.GetString( "dmg_damage" ) ), damageScale, &collision );
 			ignore = ent;
 		}
 	}
@@ -732,6 +741,7 @@ void idProjectile::Fizzle( void ) {
 	if ( smokeFly && smokeFlyTime ) {
 		smokeFlyTime = 0;
 	}
+	BSE_StopBoundEffects( this );
 
 	fl.takedamage = false;
 	physicsObj.SetContents( 0 );
@@ -757,6 +767,11 @@ idProjectile::Event_RadiusDamage
 ================
 */
 void idProjectile::Event_RadiusDamage( idEntity *ignore ) {
+	const etqwDamage_t *etqwDamage = Etqw_FindDamage( spawnArgs.GetString( "dmg_splash_damage" ) );
+	if ( etqwDamage != NULL ) {
+		Etqw_RadiusDamage( physicsObj.GetOrigin(), this, owner.GetEntity(), ignore, this, etqwDamage, damagePower, 1.0f );
+		return;
+	}
 	const char *splash_damage = spawnArgs.GetString( "def_splash_damage" );
 	if ( splash_damage[0] != '\0' ) {
 		gameLocal.RadiusDamage( physicsObj.GetOrigin(), this, owner.GetEntity(), ignore, this, splash_damage, damagePower );
@@ -812,6 +827,9 @@ void idProjectile::Explode( const trace_t &collision, idEntity *ignore ) {
 		GetPhysics()->SetAxis( normal.ToMat3() );
 	}
 	GetPhysics()->SetOrigin( collision.endpos + 2.0f * collision.c.normal );
+
+	BSE_StopBoundEffects( this );
+	BSE_PlayImpactEffect( spawnArgs, "fx_explode", collision );
 
 	// default remove time
 	removeTime = spawnArgs.GetInt( "remove_time", "1500" );
@@ -1163,7 +1181,6 @@ void idProjectile::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	} else {
 		idVec3 origin;
 		idVec3 velocity;
-		idVec3 tmp;
 		idMat3 axis;
 
 		origin.x = msg.ReadFloat();
@@ -1177,12 +1194,8 @@ void idProjectile::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 		physicsObj.SetOrigin( origin );
 		physicsObj.SetLinearVelocity( velocity );
 
-		// align z-axis of model with the direction
 		velocity.NormalizeFast();
 		axis = velocity.ToMat3();
-		tmp = axis[2];
-		axis[2] = axis[0];
-		axis[0] = -tmp;
 		physicsObj.SetAxis( axis );
 	}
 
@@ -1339,7 +1352,6 @@ void idGuidedProjectile::Think( void ) {
 	idVec3		seekPos;
 	idVec3		velocity;
 	idVec3		nose;
-	idVec3		tmp;
 	idMat3		axis;
 	idAngles	dirAng;
 	idAngles	diff;
@@ -1394,11 +1406,7 @@ void idGuidedProjectile::Think( void ) {
 
 		physicsObj.SetLinearVelocity( velocity );
 
-		// align z-axis of model with the direction
 		axis = dir.ToMat3();
-		tmp = axis[2];
-		axis[2] = axis[0];
-		axis[0] = -tmp;
 
 		GetPhysics()->SetAxis( axis );
 	}
@@ -1652,7 +1660,7 @@ void idSoulCubeMissile::Launch( const idVec3 &start, const idVec3 &dir, const id
 	startingVelocity = spawnArgs.GetVector( "startingVelocity", "15 0 0" );
 	endingVelocity = spawnArgs.GetVector( "endingVelocity", "1500 0 0" );
 	accelTime = spawnArgs.GetFloat( "accelTime", "5" );
-	physicsObj.SetLinearVelocity( startingVelocity.Length() * physicsObj.GetAxis()[2] );
+	physicsObj.SetLinearVelocity( startingVelocity.Length() * physicsObj.GetAxis()[0] );
 	launchTime = gameLocal.time;
 	killPhase = false;
 	UpdateVisuals();

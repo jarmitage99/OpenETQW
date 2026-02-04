@@ -39,6 +39,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "WorldSpawn.h"
 
 #include "Weapon.h"
+#include "etqw/EtqwEntities.h"
+#include "etqw/ui/UiMain.h"
 
 extern bool IsDoom3DemoVersion(); // DG: hack to support the Demo version of Doom3
 
@@ -156,6 +158,9 @@ idWeapon::idWeapon() {
 
 	allowDrop				= true;
 
+	etqwScript				= NULL;
+	etqwNative				= false;
+
 	Clear();
 
 	fl.networkSync = true;
@@ -250,7 +255,7 @@ void idWeapon::CacheWeapon( const char *weaponName ) {
 	}
 
 	guiName = weaponDef->dict.GetString( "gui" );
-	if ( guiName[0] ) {
+	if ( guiName[0] && !Etqw_UIIsRetailGui( guiName ) ) {
 		uiManager->FindGui( guiName, true, false, true );
 	}
 }
@@ -561,6 +566,34 @@ idWeapon::Clear
 void idWeapon::Clear( void ) {
 	CancelEvents( &EV_Weapon_Clear );
 
+	if ( etqwNative && etqwScript == NULL ) {
+		EtqwGuiDestroy();
+	}
+	EtqwScriptCleanup();
+	etqwNative = false;
+	etqwState = 0;
+	etqwStateStart = 0;
+	etqwNextFire = 0;
+	etqwReserve = 0;
+	etqwHeat = 0.0f;
+	etqwOverheated = false;
+	etqwLastThink = 0;
+	etqwAttack = false;
+	etqwAttackEdge = false;
+	etqwReloadRequest = false;
+	etqwRaiseRequest = false;
+	etqwLowerRequest = false;
+	etqwZoomed = false;
+	etqwZoomLevel = 0;
+	etqwViewHidden = false;
+	etqwScriptFov.Init( 0.0f, 0.0f, 0.0f, 0.0f );
+	etqwFireRate = 100;
+	etqwNumProjectiles = 1;
+	etqwAutomatic = true;
+	etqwItemType.Clear();
+	etqwMuzzleJoint = INVALID_JOINT;
+	etqwViewOffset.Zero();
+
 	DeconstructScriptObject();
 	scriptObject.Free();
 
@@ -594,6 +627,7 @@ void idWeapon::Clear( void ) {
 		nozzleGlowHandle = -1;
 	}
 
+	Etqw_UIFreeSurfaceGuis( this );
 	memset( &renderEntity, 0, sizeof( renderEntity ) );
 	renderEntity.entityNum	= entityNumber;
 
@@ -877,8 +911,14 @@ void idWeapon::GetWeaponDef( const char *objectname, int ammoinclip ) {
 			gameLocal.Warning( "Unknown projectile '%s' in weapon '%s'", projectileName, objectname );
 		} else {
 			const char *spawnclass = projectileDef->dict.GetString( "spawnclass" );
+			if ( spawnclass[0] && !idClass::GetClass( spawnclass ) ) {
+				const char *remapped = Etqw_RemapSpawnClass( spawnclass, projectileDef->dict );
+				spawnclass = remapped ? remapped : "idProjectile";
+			}
 			idTypeInfo *cls = idClass::GetClass( spawnclass );
-			if ( !cls || !cls->IsType( idProjectile::Type ) ) {
+			if ( weaponDef->dict.GetBool( "etqw_native" ) && cls != NULL ) {
+				projectileDict = projectileDef->dict;
+			} else if ( !cls || !cls->IsType( idProjectile::Type ) ) {
 				gameLocal.Warning( "Invalid spawnclass '%s' on projectile '%s' (used by weapon '%s')", spawnclass, projectileName, objectname );
 			} else {
 				projectileDict = projectileDef->dict;
@@ -985,11 +1025,21 @@ void idWeapon::GetWeaponDef( const char *objectname, int ammoinclip ) {
 
 	renderEntity.gui[ 0 ] = NULL;
 	guiName = weaponDef->dict.GetString( "gui" );
-	if ( guiName[0] ) {
+	if ( Etqw_UIIsRetailGui( guiName ) ) {
+		renderEntity.gui[ 0 ] = Etqw_UIAllocSurfaceGui( this, 0, guiName, "default" );
+	} else if ( guiName[0] ) {
 		renderEntity.gui[ 0 ] = uiManager->FindGui( guiName, true, false, true );
 	}
 
 	zoomFov = weaponDef->dict.GetInt( "zoomFov", "70" );
+	etqwZoomLevel = 0;
+	if ( weaponDef->dict.GetBool( "etqw_native" ) ) {
+		if ( weaponDef->dict.GetInt( "num_zoom_levels" ) > 0 ) {
+			zoomFov = weaponDef->dict.GetInt( "zoom_fov_1" );
+		} else {
+			zoomFov = weaponDef->dict.GetInt( "zoom_fov", weaponDef->dict.GetString( "fov_zoom", "0" ) );
+		}
+	}
 	berserk = weaponDef->dict.GetInt( "berserk", "2" );
 
 	weaponAngleOffsetAverages = weaponDef->dict.GetInt( "weaponAngleOffsetAverages", "10" );
@@ -998,6 +1048,17 @@ void idWeapon::GetWeaponDef( const char *objectname, int ammoinclip ) {
 
 	weaponOffsetTime = weaponDef->dict.GetFloat( "weaponOffsetTime", "400" );
 	weaponOffsetScale = weaponDef->dict.GetFloat( "weaponOffsetScale", "0.005" );
+
+	if ( weaponDef->dict.GetBool( "etqw_native" ) ) {
+		spawnArgs = weaponDef->dict;
+		EtqwInit();
+		EtqwScriptInit();
+		if ( etqwScript == NULL ) {
+			EtqwGuiInit();
+		}
+		UpdateSkin();
+		return;
+	}
 
 	if ( !weaponDef->dict.GetString( "weapon_scriptobject", NULL, &objectType ) ) {
 		gameLocal.Error( "No 'weapon_scriptobject' set on '%s'.", objectname );
@@ -1103,6 +1164,17 @@ void idWeapon::UpdateGUI( void ) {
 	Model and muzzleflash
 
 ***********************************************************************/
+
+void idWeapon::EtqwPresentMuzzleFlash( const renderView_t &tic, const renderView_t &drawn ) {
+	if ( muzzleFlashHandle == -1 ) {
+		return;
+	}
+	const idMat3 ticInverse = tic.viewaxis.Transpose();
+	renderLight_t light = muzzleFlash;
+	light.origin = drawn.vieworg + ( ( muzzleFlash.origin - tic.vieworg ) * ticInverse ) * drawn.viewaxis;
+	light.axis = ( muzzleFlash.axis * ticInverse ) * drawn.viewaxis;
+	gameRenderWorld->UpdateLightDef( muzzleFlashHandle, &light );
+}
 
 /*
 ================
@@ -1272,6 +1344,12 @@ idWeapon::Raise
 ================
 */
 void idWeapon::Raise( void ) {
+	if ( etqwNative ) {
+		etqwRaiseRequest = true;
+	}
+	if ( etqwScript != NULL ) {
+		EtqwScriptSetFlag( "WEAPON_RAISEWEAPON", true );
+	}
 	if ( isLinked ) {
 		WEAPON_RAISEWEAPON = true;
 	}
@@ -1284,6 +1362,12 @@ idWeapon::PutAway
 */
 void idWeapon::PutAway( void ) {
 	hasBloodSplat = false;
+	if ( etqwNative ) {
+		etqwLowerRequest = true;
+	}
+	if ( etqwScript != NULL ) {
+		EtqwScriptSetFlag( "WEAPON_LOWERWEAPON", true );
+	}
 	if ( isLinked ) {
 		WEAPON_LOWERWEAPON = true;
 	}
@@ -1296,6 +1380,12 @@ NOTE: this is only for impulse-triggered reload, auto reload is scripted
 ================
 */
 void idWeapon::Reload( void ) {
+	if ( etqwNative ) {
+		etqwReloadRequest = true;
+	}
+	if ( etqwScript != NULL ) {
+		EtqwScriptSetFlag( "WEAPON_RELOAD", true );
+	}
 	if ( isLinked ) {
 		WEAPON_RELOAD = true;
 	}
@@ -1399,6 +1489,7 @@ void idWeapon::OwnerDied( void ) {
 		SetState( "OwnerDied", 0 );
 		thread->Execute();
 	}
+	EtqwScriptOwnerDied();
 
 	Hide();
 	if ( worldModel.GetEntity() ) {
@@ -1420,6 +1511,17 @@ void idWeapon::BeginAttack( void ) {
 		lastAttack = gameLocal.time;
 	}
 
+	if ( etqwNative ) {
+		if ( !etqwAttack ) {
+			etqwAttackEdge = true;
+		}
+		etqwAttack = true;
+		if ( etqwScript != NULL ) {
+			EtqwScriptSetFlag( "WEAPON_ATTACK", true );
+		}
+		return;
+	}
+
 	if ( !isLinked ) {
 		return;
 	}
@@ -1438,6 +1540,13 @@ idWeapon::EndAttack
 ================
 */
 void idWeapon::EndAttack( void ) {
+	if ( etqwNative ) {
+		etqwAttack = false;
+		if ( etqwScript != NULL ) {
+			EtqwScriptSetFlag( "WEAPON_ATTACK", false );
+		}
+		return;
+	}
 	if ( !WEAPON_ATTACK.IsLinked() ) {
 		return;
 	}
@@ -1810,6 +1919,17 @@ idWeapon::UpdateScript
 void idWeapon::UpdateScript( void ) {
 	int	count;
 
+	if ( etqwNative ) {
+		if ( gameLocal.isNewFrame ) {
+			if ( etqwScript != NULL ) {
+				EtqwScriptUpdate();
+			} else {
+				EtqwThink();
+			}
+		}
+		return;
+	}
+
 	if ( !isLinked ) {
 		return;
 	}
@@ -1912,6 +2032,10 @@ void idWeapon::PresentWeapon( bool showViewModel ) {
 	}
 	viewWeaponOrigin += hideOffset * viewWeaponAxis[ 2 ];
 
+	if ( etqwNative ) {
+		viewWeaponOrigin += etqwViewOffset.x * viewWeaponAxis[ 0 ] + etqwViewOffset.y * viewWeaponAxis[ 1 ] + etqwViewOffset.z * viewWeaponAxis[ 2 ];
+	}
+
 	// kick up based on repeat firing
 	MuzzleRise( viewWeaponOrigin, viewWeaponAxis );
 
@@ -1935,7 +2059,7 @@ void idWeapon::PresentWeapon( bool showViewModel ) {
 	renderEntity.weaponDepthHack = true;
 
 	// present the model
-	if ( showViewModel ) {
+	if ( showViewModel && !etqwViewHidden ) {
 		Present();
 	} else {
 		FreeModelDef();
@@ -2082,7 +2206,32 @@ idWeapon::GetZoomFov
 ================
 */
 int	idWeapon::GetZoomFov( void ) {
+	if ( weaponDef != NULL && etqwZoomLevel > 0 ) {
+		return weaponDef->dict.GetInt( va( "zoom_fov_%d", etqwZoomLevel + 1 ), va( "%d", zoomFov ) );
+	}
 	return zoomFov;
+}
+
+const char *idWeapon::EtqwScopeModel( void ) const {
+	return weaponDef != NULL ? weaponDef->dict.GetString( "def_scopemodel" ) : "";
+}
+
+bool idWeapon::EtqwCycleZoom( void ) {
+	int levels = weaponDef != NULL ? weaponDef->dict.GetInt( "num_zoom_levels" ) : 0;
+	if ( !etqwZoomed || levels < 2 ) {
+		return false;
+	}
+	etqwZoomLevel = ( etqwZoomLevel + 1 ) % levels;
+	return true;
+}
+
+void idWeapon::EtqwSetViewHidden( bool hidden ) {
+	if ( hidden != etqwViewHidden ) {
+		etqwViewHidden = hidden;
+		if ( hidden ) {
+			FreeModelDef();
+		}
+	}
 }
 
 /*
@@ -2211,6 +2360,12 @@ idWeapon::AmmoAvailable
 ================
 */
 int idWeapon::AmmoAvailable( void ) const {
+	if ( etqwNative ) {
+		if ( etqwReserve < 0 ) {
+			return -1;
+		}
+		return etqwReserve + Max( 0, ammoClip );
+	}
 	if ( owner ) {
 		return owner->inventory.HasAmmo( ammoType, ammoRequired );
 	} else {

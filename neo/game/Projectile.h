@@ -42,6 +42,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 extern const idEventDef EV_Explode;
+extern const idEventDef EV_Fizzle;
 
 class idProjectile : public idEntity {
 public :
