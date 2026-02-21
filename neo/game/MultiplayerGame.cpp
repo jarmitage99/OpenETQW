@@ -39,6 +39,13 @@ If you have questions concerning this license or the applicable additional terms
 #include "Game_local.h"
 
 #include "MultiplayerGame.h"
+#include "etqw/EtqwHud.h"
+#include "etqw/EtqwRules.h"
+#include "etqw/EtqwVotes.h"
+#include "etqw/EtqwAdmin.h"
+#include "etqw/EtqwMenus.h"
+#include "etqw/ui/UiMain.h"
+#include "etqw/EtqwUiHooks.h"
 
 // could be a problem if players manage to go down sudden deaths till this .. oh well
 #define LASTMAN_NOLIVES -20
@@ -71,14 +78,6 @@ const char *idMultiplayerGame::GameStateStrings[] = {
 	"NEXTGAME"
 };
 
-const char *idMultiplayerGame::MPGuis[] = {
-	"guis/mphud.gui",
-	"guis/mpmain.gui",
-	"guis/mpmsgmode.gui",
-	"guis/netmenu.gui",
-	NULL
-};
-
 const char *idMultiplayerGame::ThrottleVars[] = {
 	"ui_spectate",
 	"ui_ready",
@@ -105,12 +104,6 @@ idMultiplayerGame::idMultiplayerGame
 ================
 */
 idMultiplayerGame::idMultiplayerGame() {
-	scoreBoard = NULL;
-	spectateGui = NULL;
-	guiChat = NULL;
-	mainGui = NULL;
-	mapList = NULL;
-	msgmodeGui = NULL;
 	lastGameType = GAME_SP;
 	Clear();
 }
@@ -126,60 +119,11 @@ void idMultiplayerGame::Shutdown( void ) {
 
 /*
 ================
-idMultiplayerGame::SetMenuSkin
-================
-*/
-void idMultiplayerGame::SetMenuSkin( void ) {
-	// skins
-	idStr str = cvarSystem->GetCVarString( "mod_validSkins" );
-	idStr uiSkin = cvarSystem->GetCVarString( "ui_skin" );
-	idStr skin;
-	int skinId = 1;
-	int count = 1;
-	while ( str.Length() ) {
-		int n = str.Find( ";" );
-		if ( n >= 0 ) {
-			skin = str.Left( n );
-			str = str.Right( str.Length() - n - 1 );
-		} else {
-			skin = str;
-			str = "";
-		}
-		if ( skin.Icmp( uiSkin ) == 0 ) {
-			skinId = count;
-		}
-		count++;
-	}
-
-	for ( int i = 0; i < count; i++ ) {
-		mainGui->SetStateInt( va( "skin%i", i+1 ), 0 );
-	}
-	mainGui->SetStateInt( va( "skin%i", skinId ), 1 );
-}
-
-/*
-================
 idMultiplayerGame::Reset
 ================
 */
 void idMultiplayerGame::Reset() {
 	Clear();
-	assert( !scoreBoard && !spectateGui && !guiChat && !mainGui && !mapList );
-	scoreBoard = uiManager->FindGui( "guis/scoreboard.gui", true, false, true );
-	spectateGui = uiManager->FindGui( "guis/spectate.gui", true, false, true );
-	guiChat = uiManager->FindGui( "guis/chat.gui", true, false, true );
-	mainGui = uiManager->FindGui( "guis/mpmain.gui", true, false, true );
-	mapList = uiManager->AllocListGUI( );
-	mapList->Config( mainGui, "mapList" );
-	// set this GUI so that our Draw function is still called when it becomes the active/fullscreen GUI
-	mainGui->SetStateBool( "gameDraw", true );
-	mainGui->SetKeyBindingNames();
-	mainGui->SetStateInt( "com_machineSpec", cvarSystem->GetCVarInteger( "com_machineSpec" ) );
-	SetMenuSkin();
-	msgmodeGui = uiManager->FindGui( "guis/mpmsgmode.gui", true, false, true );
-	msgmodeGui->SetStateBool( "gameDraw", true );
-	ClearGuis();
-	ClearChatData();
 	warmupEndTime = 0;
 }
 
@@ -222,8 +166,6 @@ idMultiplayerGame::Clear
 ================
 */
 void idMultiplayerGame::Clear() {
-	int i;
-
 	gameState = INACTIVE;
 	nextState = INACTIVE;
 	pingUpdateTime = 0;
@@ -237,59 +179,14 @@ void idMultiplayerGame::Clear() {
 	one = two = three = false;
 	memset( &playerState, 0 , sizeof( playerState ) );
 	lastWinner = -1;
-	currentMenu = 0;
-	bCurrentMenuMsg = false;
-	nextMenu = 0;
 	pureReady = false;
-	scoreBoard = NULL;
-	spectateGui = NULL;
-	guiChat = NULL;
-	mainGui = NULL;
-	msgmodeGui = NULL;
-	if ( mapList ) {
-		uiManager->FreeListGUI( mapList );
-		mapList = NULL;
-	}
 	fragLimitTimeout = 0;
 	memset( &switchThrottle, 0, sizeof( switchThrottle ) );
 	voiceChatThrottle = 0;
-	for ( i = 0; i < NUM_CHAT_NOTIFY; i++ ) {
-		chatHistory[ i ].line.Clear();
-	}
 	warmupText.Clear();
 	voteValue.Clear();
 	voteString.Clear();
 	startFragLimit = -1;
-}
-
-/*
-================
-idMultiplayerGame::ClearGuis
-================
-*/
-void idMultiplayerGame::ClearGuis() {
-	int i;
-
-	for ( i = 0; i < MAX_CLIENTS; i++ ) {
-		scoreBoard->SetStateString( va( "player%i",i+1 ), "" );
-		scoreBoard->SetStateString( va( "player%i_score", i+1 ), "" );
-		scoreBoard->SetStateString( va( "player%i_tdm_tscore", i+1 ), "" );
-		scoreBoard->SetStateString( va( "player%i_tdm_score", i+1 ), "" );
-		scoreBoard->SetStateString( va( "player%i_wins", i+1 ), "" );
-		scoreBoard->SetStateString( va( "player%i_status", i+1 ), "" );
-		scoreBoard->SetStateInt( va( "rank%i", i+1 ), 0 );
-		scoreBoard->SetStateInt( "rank_self", 0 );
-
-		idPlayer *player = static_cast<idPlayer *>( gameLocal.entities[ i ] );
-		if ( !player || !player->hud ) {
-			continue;
-		}
-		player->hud->SetStateString( va( "player%i",i+1 ), "" );
-		player->hud->SetStateString( va( "player%i_score", i+1 ), "" );
-		player->hud->SetStateString( va( "player%i_ready", i+1 ), "" );
-		scoreBoard->SetStateInt( va( "rank%i", i+1 ), 0 );
-		player->hud->SetStateInt( "rank_self", 0 );
-	}
 }
 
 /*
@@ -358,213 +255,6 @@ void idMultiplayerGame::UpdatePlayerRanks() {
 	memcpy( rankedPlayers, players, sizeof( players ) );
 }
 
-
-/*
-================
-idMultiplayerGame::UpdateRankColor
-================
-*/
-void idMultiplayerGame::UpdateRankColor( idUserInterface *gui, const char *mask, int i, const idVec3 &vec ) {
-	for ( int j = 1; j < 4; j++ ) {
-		gui->SetStateFloat( va( mask, i, j ), vec[ j - 1 ] );
-	}
-}
-
-/*
-================
-idMultiplayerGame::UpdateScoreboard
-================
-*/
-void idMultiplayerGame::UpdateScoreboard( idUserInterface *scoreBoard, idPlayer *player ) {
-	int i, j, iline, k;
-	idStr gameinfo;
-	idStr livesinfo;
-	idStr timeinfo;
-	idEntity *ent;
-	idPlayer *p;
-	int value;
-
-	scoreBoard->SetStateString( "scoretext", gameLocal.gameType == GAME_LASTMAN ? common->GetLanguageDict()->GetString( "#str_04242" ) : common->GetLanguageDict()->GetString( "#str_04243" ) );
-
-	iline = 0; // the display lines
-	if ( gameState != WARMUP ) {
-		for ( i = 0; i < numRankedPlayers; i++ ) {
-			// ranked player
-			iline++;
-			scoreBoard->SetStateString( va( "player%i", iline ), rankedPlayers[ i ]->GetUserInfo()->GetString( "ui_name" ) );
-			if ( gameLocal.gameType == GAME_TDM ) {
-				value = idMath::ClampInt( MP_PLAYER_MINFRAGS, MP_PLAYER_MAXFRAGS, playerState[ rankedPlayers[ i ]->entityNumber ].fragCount );
-				scoreBoard->SetStateInt( va( "player%i_tdm_score", iline ), value );
-				value = idMath::ClampInt( MP_PLAYER_MINFRAGS, MP_PLAYER_MAXFRAGS, playerState[ rankedPlayers[ i ]->entityNumber ].teamFragCount );
-				scoreBoard->SetStateString( va( "player%i_tdm_tscore", iline ), va( "/ %i", value ) );
-				scoreBoard->SetStateString( va( "player%i_score", iline ), "" );
-			} else {
-				value = idMath::ClampInt( MP_PLAYER_MINFRAGS, MP_PLAYER_MAXFRAGS, playerState[ rankedPlayers[ i ]->entityNumber ].fragCount );
-				scoreBoard->SetStateInt( va( "player%i_score", iline ), value );
-				scoreBoard->SetStateString( va( "player%i_tdm_tscore", iline ), "" );
-				scoreBoard->SetStateString( va( "player%i_tdm_score", iline ), "" );
-			}
-			value = idMath::ClampInt( 0, MP_PLAYER_MAXWINS, playerState[ rankedPlayers[ i ]->entityNumber ].wins );
-			scoreBoard->SetStateInt( va( "player%i_wins", iline ), value );
-			scoreBoard->SetStateInt( va( "player%i_ping", iline ), playerState[ rankedPlayers[ i ]->entityNumber ].ping );
-			// set the color band
-			scoreBoard->SetStateInt( va( "rank%i", iline ), 1 );
-			UpdateRankColor( scoreBoard, "rank%i_color%i", iline, rankedPlayers[ i ]->colorBar );
-			if ( rankedPlayers[ i ] == player ) {
-				// highlight who we are
-				scoreBoard->SetStateInt( "rank_self", iline );
-			}
-		}
-	}
-
-	// if warmup, this draws everyone, otherwise it goes over spectators only
-	// when doing warmup we loop twice to draw ready/not ready first *then* spectators
-	// NOTE: in tourney, shows spectators according to their playing rank order?
-	for ( k = 0; k < ( gameState == WARMUP ? 2 : 1 ); k++ ) {
-		for ( i = 0; i < MAX_CLIENTS; i++ ) {
-			ent = gameLocal.entities[ i ];
-			if ( !ent || !ent->IsType( idPlayer::Type ) ) {
-				continue;
-			}
-			if ( gameState != WARMUP ) {
-				// check he's not covered by ranks already
-				for ( j = 0; j < numRankedPlayers; j++ ) {
-					if ( ent == rankedPlayers[ j ] ) {
-						break;
-					}
-				}
-				if ( j != numRankedPlayers ) {
-					continue;
-				}
-			}
-			p = static_cast< idPlayer * >( ent );
-			if ( gameState == WARMUP ) {
-				if ( k == 0 && p->spectating ) {
-					continue;
-				}
-				if ( k == 1 && !p->spectating ) {
-					continue;
-				}
-			}
-
-			iline++;
-			if ( !playerState[ i ].ingame ) {
-				scoreBoard->SetStateString( va( "player%i", iline ), common->GetLanguageDict()->GetString( "#str_04244" ) );
-				scoreBoard->SetStateString( va( "player%i_score", iline ), common->GetLanguageDict()->GetString( "#str_04245" ) );
-				// no color band
-				scoreBoard->SetStateInt( va( "rank%i", iline ), 0 );
-			} else {
-				scoreBoard->SetStateString( va( "player%i", iline ), gameLocal.userInfo[ i ].GetString( "ui_name" ) );
-				if ( gameState == WARMUP ) {
-					if ( p->spectating ) {
-						scoreBoard->SetStateString( va( "player%i_score", iline ), common->GetLanguageDict()->GetString( "#str_04246" ) );
-						// no color band
-						scoreBoard->SetStateInt( va( "rank%i", iline ), 0 );
-					} else {
-						scoreBoard->SetStateString( va( "player%i_score", iline ), p->IsReady() ? common->GetLanguageDict()->GetString( "#str_04247" ) : common->GetLanguageDict()->GetString( "#str_04248" ) );
-						// set the color band
-						scoreBoard->SetStateInt( va( "rank%i", iline ), 1 );
-						UpdateRankColor( scoreBoard, "rank%i_color%i", iline, p->colorBar );
-					}
-				} else {
-					if ( gameLocal.gameType == GAME_LASTMAN && playerState[ i ].fragCount == LASTMAN_NOLIVES ) {
-						scoreBoard->SetStateString( va( "player%i_score", iline ), common->GetLanguageDict()->GetString( "#str_06736" ) );
-						// set the color band
-						scoreBoard->SetStateInt( va( "rank%i", iline ), 1 );
-						UpdateRankColor( scoreBoard, "rank%i_color%i", iline, p->colorBar );
-					} else {
-						scoreBoard->SetStateString( va( "player%i_score", iline ), common->GetLanguageDict()->GetString( "#str_04246" ) );
-						// no color band
-						scoreBoard->SetStateInt( va( "rank%i", iline ), 0 );
-					}
-				}
-			}
-			scoreBoard->SetStateString( va( "player%i_tdm_tscore", iline ), "" );
-			scoreBoard->SetStateString( va( "player%i_tdm_score", iline ), "" );
-			scoreBoard->SetStateString( va( "player%i_wins", iline ), "" );
-			scoreBoard->SetStateInt( va( "player%i_ping", iline ), playerState[ i ].ping );
-			if ( i == player->entityNumber ) {
-				// highlight who we are
-				scoreBoard->SetStateInt( "rank_self", iline );
-			}
-		}
-	}
-
-	// clear remaining lines (empty slots)
-	iline++;
-	while ( iline < 5 ) {
-		scoreBoard->SetStateString( va( "player%i", iline ), "" );
-		scoreBoard->SetStateString( va( "player%i_score", iline ), "" );
-		scoreBoard->SetStateString( va( "player%i_tdm_tscore", iline ), "" );
-		scoreBoard->SetStateString( va( "player%i_tdm_score", iline ), "" );
-		scoreBoard->SetStateString( va( "player%i_wins", iline ), "" );
-		scoreBoard->SetStateString( va( "player%i_ping", iline ), "" );
-		scoreBoard->SetStateInt( va( "rank%i", iline ), 0 );
-		iline++;
-	}
-
-	gameinfo = va( "%s: %s", common->GetLanguageDict()->GetString( "#str_02376" ), gameLocal.serverInfo.GetString( "si_gameType" ) );
-	if ( gameLocal.gameType == GAME_LASTMAN ) {
-		if ( gameState == GAMEON || gameState == SUDDENDEATH ) {
-			livesinfo = va( "%s: %i", common->GetLanguageDict()->GetString( "#str_04264" ), startFragLimit );
-		} else {
-			livesinfo = va( "%s: %i", common->GetLanguageDict()->GetString( "#str_04264" ), gameLocal.serverInfo.GetInt( "si_fragLimit" ) );
-		}
-
-	} else {
-		livesinfo = va( "%s: %i", common->GetLanguageDict()->GetString( "#str_01982" ), gameLocal.serverInfo.GetInt( "si_fragLimit" ) );
-	}
-	if ( gameLocal.serverInfo.GetInt( "si_timeLimit" ) > 0 ) {
-		timeinfo = va( "%s: %i", common->GetLanguageDict()->GetString( "#str_01983" ), gameLocal.serverInfo.GetInt( "si_timeLimit" ) );
-	} else {
-		timeinfo = va("%s", common->GetLanguageDict()->GetString( "#str_07209" ));
-	}
-	scoreBoard->SetStateString( "gameinfo", gameinfo );
-	scoreBoard->SetStateString( "livesinfo", livesinfo );
-	scoreBoard->SetStateString( "timeinfo", timeinfo );
-
-	scoreBoard->Redraw( gameLocal.time );
-}
-
-/*
-================
-idMultiplayerGame::GameTime
-================
-*/
-const char *idMultiplayerGame::GameTime() {
-	static char buff[16];
-	int m, s, t, ms;
-
-	if ( gameState == COUNTDOWN ) {
-		ms = warmupEndTime - gameLocal.realClientTime;
-		s = ms / 1000 + 1;
-		if ( ms <= 0 ) {
-			strcpy( buff, "WMP --" );
-		} else {
-			sprintf( buff, "WMP %i", s );
-		}
-	} else {
-		int timeLimit = gameLocal.serverInfo.GetInt( "si_timeLimit" );
-		if ( timeLimit ) {
-			ms = ( timeLimit * 60000 ) - ( gameLocal.time - matchStartedTime );
-		} else {
-			ms = gameLocal.time - matchStartedTime;
-		}
-		if ( ms < 0 ) {
-			ms = 0;
-		}
-
-		s = ms / 1000; // => s <= 2 147 483 (INT_MAX / 1000)
-		m = s / 60;  // => m <= 35 791
-		s -= m * 60; // => s < 60
-		t = s / 10;  // => t < 6
-		s -= t * 10; // => s < 10
-		// writing <= 5 for m + 3 bytes for ":ts" + 1 byte for \0 => 16 bytes is enough
-
-		idStr::snPrintf( buff, sizeof( buff ), "%i:%i%i", m, t, s );
-	}
-	return &buff[0];
-}
 
 /*
 ================
@@ -664,6 +354,10 @@ idPlayer *idMultiplayerGame::FragLimitHit() {
 	int fragLimit = gameLocal.serverInfo.GetInt( "si_fragLimit" );
 	idPlayer *leader;
 
+	if ( Etqw_GetRules() != NULL ) {
+		return NULL;
+	}
+
 	leader = FragLeader();
 	if ( !leader ) {
 		return NULL;
@@ -713,6 +407,9 @@ idMultiplayerGame::TimeLimitHit
 */
 bool idMultiplayerGame::TimeLimitHit() {
 	int timeLimit = gameLocal.serverInfo.GetInt( "si_timeLimit" );
+	if ( Etqw_GetRules() != NULL ) {
+		return false;
+	}
 	if ( timeLimit ) {
 		if ( gameLocal.time >= matchStartedTime + timeLimit * 60000 ) {
 			return true;
@@ -1385,7 +1082,7 @@ void idMultiplayerGame::Run() {
 			break;
 		}
 		case WARMUP: {
-			if ( AllPlayersReady() ) {
+			if ( Etqw_GetRules() == NULL && AllPlayersReady() ) {
 				NewState( COUNTDOWN );
 				nextState = GAMEON;
 				nextStateSwitch = gameLocal.time + 1000 * cvarSystem->GetCVarInteger( "g_countDown" );
@@ -1464,364 +1161,6 @@ void idMultiplayerGame::Run() {
 
 /*
 ================
-idMultiplayerGame::UpdateMainGui
-================
-*/
-void idMultiplayerGame::UpdateMainGui( void ) {
-	int i;
-	mainGui->SetStateInt( "readyon", gameState == WARMUP ? 1 : 0 );
-	mainGui->SetStateInt( "readyoff", gameState != WARMUP ? 1 : 0 );
-	idStr strReady = cvarSystem->GetCVarString( "ui_ready" );
-	if ( strReady.Icmp( "ready") == 0 ){
-		strReady = common->GetLanguageDict()->GetString( "#str_04248" );
-	} else {
-		strReady = common->GetLanguageDict()->GetString( "#str_04247" );
-	}
-	mainGui->SetStateString( "ui_ready", strReady );
-	mainGui->SetStateInt( "teamon", gameLocal.gameType == GAME_TDM ? 1 : 0 );
-	mainGui->SetStateInt( "teamoff", gameLocal.gameType != GAME_TDM ? 1 : 0 );
-	if ( gameLocal.gameType == GAME_TDM ) {
-		idPlayer *p = gameLocal.GetClientByNum( gameLocal.localClientNum );
-		mainGui->SetStateInt( "team", p->team );
-	}
-	// setup vote
-	mainGui->SetStateInt( "voteon", ( vote != VOTE_NONE && !voted ) ? 1 : 0 );
-	mainGui->SetStateInt( "voteoff", ( vote != VOTE_NONE && !voted ) ? 0 : 1 );
-	// last man hack
-	mainGui->SetStateInt( "isLastMan", gameLocal.gameType == GAME_LASTMAN ? 1 : 0 );
-	// send the current serverinfo values
-	for ( i = 0; i < gameLocal.serverInfo.GetNumKeyVals(); i++ ) {
-		const idKeyValue *keyval = gameLocal.serverInfo.GetKeyVal( i );
-		mainGui->SetStateString( keyval->GetKey(), keyval->GetValue() );
-	}
-	mainGui->StateChanged( gameLocal.time );
-	mainGui->SetStateString( "driver_prompt", "0" );
-}
-
-/*
-================
-idMultiplayerGame::StartMenu
-================
-*/
-idUserInterface* idMultiplayerGame::StartMenu( void ) {
-
-	if ( mainGui == NULL ) {
-		return NULL;
-	}
-
-	int i, j;
-	if ( currentMenu ) {
-		currentMenu = 0;
-		cvarSystem->SetCVarBool( "ui_chat", false );
-	} else {
-		if ( nextMenu >= 2 ) {
-			currentMenu = nextMenu;
-		} else {
-			// for default and explicit
-			currentMenu = 1;
-		}
-		cvarSystem->SetCVarBool( "ui_chat", true );
-	}
-	nextMenu = 0;
-	gameLocal.sessionCommand = "";	// in case we used "game_startMenu" to trigger the menu
-	if ( currentMenu == 1 ) {
-		UpdateMainGui();
-
-		// UpdateMainGui sets most things, but it doesn't set these because
-		// it'd be pointless and/or harmful to set them every frame (for various reasons)
-		// Currenty the gui doesn't update properly if they change anyway, so we'll leave it like this.
-
-		// setup callvote
-		if ( vote == VOTE_NONE ) {
-			bool callvote_ok = false;
-			for ( i = 0; i < VOTE_COUNT; i++ ) {
-				// flag on means vote is denied, so default value 0 means all votes and -1 disables
-				mainGui->SetStateInt( va( "vote%d", i ), g_voteFlags.GetInteger() & ( 1 << i ) ? 0 : 1 );
-				if ( !( g_voteFlags.GetInteger() & ( 1 << i ) ) ) {
-					callvote_ok = true;
-				}
-			}
-			mainGui->SetStateInt( "callvote", callvote_ok );
-		} else {
-			mainGui->SetStateInt( "callvote", 2 );
-		}
-
-		// player kick data
-		idStr kickList;
-		j = 0;
-		for ( i = 0; i < gameLocal.numClients; i++ ) {
-			if ( gameLocal.entities[ i ] && gameLocal.entities[ i ]->IsType( idPlayer::Type ) ) {
-				if ( kickList.Length() ) {
-					kickList += ";";
-				}
-				kickList += va( "\"%d - %s\"", i, gameLocal.userInfo[ i ].GetString( "ui_name" ) );
-				kickVoteMap[ j ] = i;
-				j++;
-			}
-		}
-		mainGui->SetStateString( "kickChoices", kickList );
-
-		mainGui->SetStateString( "chattext", "" );
-		mainGui->Activate( true, gameLocal.time );
-		return mainGui;
-	} else if ( currentMenu == 2 ) {
-		// the setup is done in MessageMode
-		msgmodeGui->Activate( true, gameLocal.time );
-		cvarSystem->SetCVarBool( "ui_chat", true );
-		return msgmodeGui;
-	}
-	return NULL;
-}
-
-/*
-================
-idMultiplayerGame::DisableMenu
-================
-*/
-void idMultiplayerGame::DisableMenu( void ) {
-	gameLocal.sessionCommand = "";	// in case we used "game_startMenu" to trigger the menu
-	if ( currentMenu == 1 ) {
-		mainGui->Activate( false, gameLocal.time );
-	} else if ( currentMenu == 2 ) {
-		msgmodeGui->Activate( false, gameLocal.time );
-	}
-	currentMenu = 0;
-	nextMenu = 0;
-	cvarSystem->SetCVarBool( "ui_chat", false );
-}
-
-/*
-================
-idMultiplayerGame::SetMapShot
-================
-*/
-void idMultiplayerGame::SetMapShot( void ) {
-	char screenshot[ MAX_STRING_CHARS ];
-	int mapNum = mapList->GetSelection( NULL, 0 );
-	const idDict *dict = NULL;
-	if ( mapNum >= 0 ) {
-		dict = fileSystem->GetMapDecl( mapNum );
-	}
-	fileSystem->FindMapScreenshot( dict ? dict->GetString( "path" ) : "", screenshot, MAX_STRING_CHARS );
-	mainGui->SetStateString( "current_levelshot", screenshot );
-}
-
-/*
-================
-idMultiplayerGame::HandleGuiCommands
-================
-*/
-const char* idMultiplayerGame::HandleGuiCommands( const char *_menuCommand ) {
-	idUserInterface	*currentGui;
-	const char		*voteValue;
-	int				vote_clientNum;
-	int				icmd;
-	idCmdArgs		args;
-
-	if ( !_menuCommand[ 0 ] ) {
-		common->Printf( "idMultiplayerGame::HandleGuiCommands: empty command\n" );
-		return "continue";
-	}
-	assert( currentMenu );
-	if ( currentMenu == 1 ) {
-		currentGui = mainGui;
-	} else {
-		currentGui = msgmodeGui;
-	}
-
-	args.TokenizeString( _menuCommand, false );
-
-	for( icmd = 0; icmd < args.Argc(); ) {
-		const char *cmd = args.Argv( icmd++ );
-
-		if ( !idStr::Icmp( cmd,	";"	) )	{
-			continue;
-		} else if (	!idStr::Icmp( cmd, "video" ) ) {
-			idStr vcmd;
-			if ( args.Argc() - icmd	>= 1 ) {
-				vcmd = args.Argv( icmd++ );
-			}
-
-			int	oldSpec	= cvarSystem->GetCVarInteger( "com_machineSpec"	);
-
-			if ( idStr::Icmp( vcmd,	"low" )	== 0 ) {
-				cvarSystem->SetCVarInteger(	"com_machineSpec", 0 );
-			} else if (	idStr::Icmp( vcmd, "medium"	) == 0 ) {
-				cvarSystem->SetCVarInteger(	"com_machineSpec", 1 );
-			} else	if ( idStr::Icmp( vcmd,	"high" ) ==	0 )	{
-				cvarSystem->SetCVarInteger(	"com_machineSpec", 2 );
-			} else	if ( idStr::Icmp( vcmd,	"ultra"	) == 0 ) {
-				cvarSystem->SetCVarInteger(	"com_machineSpec", 3 );
-			} else if (	idStr::Icmp( vcmd, "recommended" ) == 0	) {
-				cmdSystem->BufferCommandText( CMD_EXEC_NOW,	"setMachineSpec\n" );
-			}
-
-			if ( oldSpec !=	cvarSystem->GetCVarInteger(	"com_machineSpec" )	) {
-				currentGui->SetStateInt( "com_machineSpec",	cvarSystem->GetCVarInteger(	"com_machineSpec" )	);
-				currentGui->StateChanged( gameLocal.realClientTime );
-				cmdSystem->BufferCommandText( CMD_EXEC_NOW,	"execMachineSpec\n"	);
-			}
-
-			if ( idStr::Icmp( vcmd,	"restart" )	 ==	0) {
-				cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "vid_restart\n" );
-			}
-
-			continue;
-		} else if (	!idStr::Icmp( cmd, "play" )	) {
-			if ( args.Argc() - icmd	>= 1 ) {
-				idStr snd =	args.Argv( icmd++ );
-				int	channel	= 1;
-				if ( snd.Length() == 1 ) {
-					channel	= atoi(	snd	);
-					snd	= args.Argv( icmd++	);
-				}
-				gameSoundWorld->PlayShaderDirectly(	snd, channel );
-			}
-			continue;
-		} else if (	!idStr::Icmp( cmd, "mpSkin"	) )	{
-			idStr skin;
-			if ( args.Argc() - icmd	>= 1 ) {
-				skin = args.Argv( icmd++ );
-				cvarSystem->SetCVarString( "ui_skin", skin );
-			}
-			SetMenuSkin();
-			continue;
-		} else if (	!idStr::Icmp( cmd, "quit" )	) {
-			cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "quit\n"	);
-			return NULL;
-		} else if (	!idStr::Icmp( cmd, "disconnect"	) )	{
-			cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "disconnect\n" );
-			return NULL;
-		} else if (	!idStr::Icmp( cmd, "close" ) ) {
-			DisableMenu( );
-			return NULL;
-		} else if (	!idStr::Icmp( cmd, "spectate" )	) {
-			ToggleSpectate();
-			DisableMenu( );
-			return NULL;
-		} else if (	!idStr::Icmp( cmd, "chatmessage" ) ) {
-			int	mode = currentGui->State().GetInt( "messagemode" );
-			if ( mode )	{
-				cmdSystem->BufferCommandText( CMD_EXEC_NOW,	va(	"sayTeam \"%s\"", currentGui->State().GetString( "chattext"	) )	);
-			} else {
-				cmdSystem->BufferCommandText( CMD_EXEC_NOW,	va(	"say \"%s\"", currentGui->State().GetString( "chattext"	) )	);
-			}
-			currentGui->SetStateString(	"chattext",	"" );
-			if ( currentMenu ==	1 )	{
-				return "continue";
-			} else {
-				DisableMenu();
-				return NULL;
-			}
-		} else if (	!idStr::Icmp( cmd, "readytoggle" ) ) {
-			ToggleReady( );
-			DisableMenu( );
-			return NULL;
-		} else if (	!idStr::Icmp( cmd, "teamtoggle"	) )	{
-			ToggleTeam(	);
-			DisableMenu( );
-			return NULL;
-		} else if (	!idStr::Icmp( cmd, "callVote" )	) {
-			vote_flags_t voteIndex = (vote_flags_t)mainGui->State().GetInt(	"voteIndex"	);
-			if ( voteIndex == VOTE_MAP ) {
-				int mapNum = mapList->GetSelection( NULL, 0 );
-				if ( mapNum >= 0 ) {
-					const idDict *dict = fileSystem->GetMapDecl( mapNum );
-					if ( dict ) {
-						ClientCallVote( VOTE_MAP, dict->GetString( "path" ) );
-					}
-				}
-			} else {
-				voteValue =	mainGui->State().GetString(	"str_voteValue"	);
-				if ( voteIndex == VOTE_KICK	) {
-					vote_clientNum = kickVoteMap[ atoi(	voteValue )	];
-					ClientCallVote(	voteIndex, va( "%d", vote_clientNum	) );
-				} else {
-					ClientCallVote(	voteIndex, voteValue );
-				}
-			}
-			DisableMenu();
-			return NULL;
-		} else if (	!idStr::Icmp( cmd, "voteyes" ) ) {
-			CastVote( gameLocal.localClientNum,	true );
-			DisableMenu();
-			return NULL;
-		} else if (	!idStr::Icmp( cmd, "voteno"	) )	{
-			CastVote( gameLocal.localClientNum,	false );
-			DisableMenu();
-			return NULL;
-		} else if ( !idStr::Icmp( cmd, "bind" ) ) {
-			if ( args.Argc() - icmd >= 2 ) {
-				idStr key = args.Argv( icmd++ );
-				idStr bind = args.Argv( icmd++ );
-				cmdSystem->BufferCommandText( CMD_EXEC_NOW, va( "bindunbindtwo \"%s\" \"%s\"", key.c_str(), bind.c_str() ) );
-				mainGui->SetKeyBindingNames();
-			}
-			continue;
-		} else if ( !idStr::Icmp( cmd, "clearbind" ) ) {
-			if ( args.Argc() - icmd >= 1 ) {
-				idStr bind = args.Argv( icmd++ );
-				cmdSystem->BufferCommandText( CMD_EXEC_NOW, va( "unbind \"%s\"", bind.c_str() ) );
-				mainGui->SetKeyBindingNames();
-			}
-			continue;
-		} else if (	!idStr::Icmp( cmd, "MAPScan" ) ) {
-			const char *gametype = gameLocal.serverInfo.GetString( "si_gameType" );
-			if ( gametype == NULL || *gametype == 0 || idStr::Icmp( gametype, "singleplayer" ) == 0 ) {
-				gametype = "Deathmatch";
-			}
-
-			int i, num;
-			idStr si_map = gameLocal.serverInfo.GetString("si_map");
-			const idDict *dict;
-
-			mapList->Clear();
-			mapList->SetSelection( -1 );
-			num = fileSystem->GetNumMaps();
-			for ( i = 0; i < num; i++ ) {
-				dict = fileSystem->GetMapDecl( i );
-				if ( dict ) {
-					// any MP gametype supported
-					bool isMP = false;
-					int igt = GAME_SP + 1;
-					while ( si_gameTypeArgs[ igt ] ) {
-						if ( dict->GetBool( si_gameTypeArgs[ igt ] ) ) {
-							isMP = true;
-							break;
-						}
-						igt++;
-					}
-					if ( isMP ) {
-						const char *mapName = dict->GetString( "name" );
-						if ( mapName[0] == '\0' ) {
-							mapName = dict->GetString( "path" );
-						}
-						mapName = common->GetLanguageDict()->GetString( mapName );
-						mapList->Add( i, mapName );
-						if ( !si_map.Icmp( dict->GetString( "path" ) ) ) {
-							mapList->SetSelection( mapList->Num() - 1 );
-						}
-					}
-				}
-			}
-			// set the current level shot
-			SetMapShot(	);
-			return "continue";
-		} else if (	!idStr::Icmp( cmd, "click_maplist" ) ) {
-			SetMapShot(	);
-			return "continue";
-		} else if ( strstr( cmd, "sound" ) == cmd ) {
-			// pass that back to the core, will know what to do with it
-			return _menuCommand;
-		}
-		common->Printf(	"idMultiplayerGame::HandleGuiCommands: '%s'	unknown\n",	cmd	);
-
-	}
-	return "continue";
-}
-
-/*
-================
 idMultiplayerGame::Draw
 ================
 */
@@ -1851,182 +1190,9 @@ bool idMultiplayerGame::Draw( int clientNum ) {
 		}
 	}
 
-	UpdatePlayerRanks();
-	UpdateHud( viewPlayer, player->hud );
-	// use the hud of the local player
 	viewPlayer->playerView.RenderPlayerView( player->hud );
 
-	if ( currentMenu ) {
-#if 0
-		// uncomment this if you want to track when players are in a menu
-		if ( !bCurrentMenuMsg ) {
-			idBitMsg	outMsg;
-			byte		msgBuf[ 128 ];
-
-			outMsg.Init( msgBuf, sizeof( msgBuf ) );
-			outMsg.WriteByte( GAME_RELIABLE_MESSAGE_MENU );
-			outMsg.WriteBits( 1, 1 );
-			networkSystem->ClientSendReliableMessage( outMsg );
-
-			bCurrentMenuMsg = true;
-		}
-#endif
-		if ( player->wantSpectate ) {
-			mainGui->SetStateString( "spectext", common->GetLanguageDict()->GetString( "#str_04249" ) );
-		} else {
-			mainGui->SetStateString( "spectext", common->GetLanguageDict()->GetString( "#str_04250" ) );
-		}
-		DrawChat();
-		if ( currentMenu == 1 ) {
-			UpdateMainGui();
-			mainGui->Redraw( gameLocal.time );
-		} else {
-			msgmodeGui->Redraw( gameLocal.time );
-		}
-	} else {
-#if 0
-		// uncomment this if you want to track when players are in a menu
-		if ( bCurrentMenuMsg ) {
-			idBitMsg	outMsg;
-			byte		msgBuf[ 128 ];
-
-			outMsg.Init( msgBuf, sizeof( msgBuf ) );
-			outMsg.WriteByte( GAME_RELIABLE_MESSAGE_MENU );
-			outMsg.WriteBits( 0, 1 );
-			networkSystem->ClientSendReliableMessage( outMsg );
-
-			bCurrentMenuMsg = false;
-		}
-#endif
-		if ( player->spectating ) {
-			idStr spectatetext[ 2 ];
-			int ispecline = 0;
-			if ( gameLocal.gameType == GAME_TOURNEY ) {
-				if ( !player->wantSpectate ) {
-					spectatetext[ 0 ] = common->GetLanguageDict()->GetString( "#str_04246" );
-					switch ( player->tourneyLine ) {
-						case 0:
-							spectatetext[ 0 ] += common->GetLanguageDict()->GetString( "#str_07003" );
-							break;
-						case 1:
-							spectatetext[ 0 ] += common->GetLanguageDict()->GetString( "#str_07004" );
-							break;
-						case 2:
-							spectatetext[ 0 ] += common->GetLanguageDict()->GetString( "#str_07005" );
-							break;
-						default:
-							spectatetext[ 0 ] += va( common->GetLanguageDict()->GetString( "#str_07006" ), player->tourneyLine );
-							break;
-					}
-					ispecline++;
-				}
-			} else if ( gameLocal.gameType == GAME_LASTMAN ) {
-				if ( !player->wantSpectate ) {
-					spectatetext[ 0 ] = common->GetLanguageDict()->GetString( "#str_07007" );
-					ispecline++;
-				}
-			}
-			if ( player->spectator != player->entityNumber ) {
-				spectatetext[ ispecline ] = va( common->GetLanguageDict()->GetString( "#str_07008" ), viewPlayer->GetUserInfo()->GetString( "ui_name" ) );
-			} else if ( !ispecline ) {
-				spectatetext[ 0 ] = common->GetLanguageDict()->GetString( "#str_04246" );
-			}
-			spectateGui->SetStateString( "spectatetext0", spectatetext[0].c_str() );
-			spectateGui->SetStateString( "spectatetext1", spectatetext[1].c_str() );
-			if ( vote != VOTE_NONE ) {
-				spectateGui->SetStateString( "vote", va( "%s (y: %d n: %d)", voteString.c_str(), (int)yesVotes, (int)noVotes ) );
-			} else {
-				spectateGui->SetStateString( "vote", "" );
-			}
-			spectateGui->Redraw( gameLocal.time );
-		}
-		DrawChat();
-		DrawScoreBoard( player );
-	}
-
 	return true;
-}
-
-/*
-================
-idMultiplayerGame::UpdateHud
-================
-*/
-void idMultiplayerGame::UpdateHud( idPlayer *player, idUserInterface *hud ) {
-	int i;
-
-	if ( !hud ) {
-		return;
-	}
-
-	hud->SetStateBool( "warmup", Warmup() );
-
-	if ( gameState == WARMUP ) {
-		if ( player->IsReady() ) {
-			hud->SetStateString( "warmuptext", common->GetLanguageDict()->GetString( "#str_04251" ) );
-		} else {
-			hud->SetStateString( "warmuptext", common->GetLanguageDict()->GetString( "#str_07002" ) );
-		}
-	}
-
-	hud->SetStateString( "timer", ( Warmup() ) ? common->GetLanguageDict()->GetString( "#str_04251" ) : ( gameState == SUDDENDEATH ) ? common->GetLanguageDict()->GetString( "#str_04252" ) : GameTime() );
-	if ( vote != VOTE_NONE ) {
-		hud->SetStateString( "vote", va( "%s (y: %d n: %d)", voteString.c_str(), (int)yesVotes, (int)noVotes ) );
-	} else {
-		hud->SetStateString( "vote", "" );
-	}
-
-	hud->SetStateInt( "rank_self", 0 );
-	if ( gameState == GAMEON ) {
-		for ( i = 0; i < numRankedPlayers; i++ ) {
-			if ( gameLocal.gameType == GAME_TDM ) {
-				hud->SetStateInt( va( "player%i_score", i+1 ), playerState[ rankedPlayers[ i ]->entityNumber ].teamFragCount );
-			} else {
-				hud->SetStateInt( va( "player%i_score", i+1 ), playerState[ rankedPlayers[ i ]->entityNumber ].fragCount );
-			}
-			hud->SetStateInt( va( "rank%i", i+1 ), 1 );
-			UpdateRankColor( hud, "rank%i_color%i", i+1, rankedPlayers[ i ]->colorBar );
-			if ( rankedPlayers[ i ] == player ) {
-				hud->SetStateInt( "rank_self", i+1 );
-			}
-		}
-	}
-	for ( i = ( gameState == GAMEON ? numRankedPlayers : 0 ) ; i < 5; i++ ) {
-		hud->SetStateString( va( "player%i", i+1 ), "" );
-		hud->SetStateString( va( "player%i_score", i+1 ), "" );
-		hud->SetStateInt( va( "rank%i", i+1 ), 0 );
-	}
-}
-
-/*
-================
-idMultiplayerGame::DrawScoreBoard
-================
-*/
-void idMultiplayerGame::DrawScoreBoard( idPlayer *player ) {
-	if ( player->scoreBoardOpen || gameState == GAMEREVIEW ) {
-		if ( !playerState[ player->entityNumber ].scoreBoardUp ) {
-			scoreBoard->Activate( true, gameLocal.time );
-			playerState[ player->entityNumber ].scoreBoardUp = true;
-		}
-		UpdateScoreboard( scoreBoard, player );
-	} else {
-		if ( playerState[ player->entityNumber ].scoreBoardUp ) {
-			scoreBoard->Activate( false, gameLocal.time );
-			playerState[ player->entityNumber ].scoreBoardUp = false;
-		}
-	}
-}
-
-/*
-===============
-idMultiplayerGame::ClearChatData
-===============
-*/
-void idMultiplayerGame::ClearChatData() {
-	chatHistoryIndex	= 0;
-	chatHistorySize		= 0;
-	chatDataUpdated		= true;
 }
 
 /*
@@ -2044,54 +1210,8 @@ void idMultiplayerGame::AddChatLine( const char *fmt, ... ) {
 
 	gameLocal.Printf( "%s\n", temp.c_str() );
 
-	chatHistory[ chatHistoryIndex % NUM_CHAT_NOTIFY ].line = temp;
-	chatHistory[ chatHistoryIndex % NUM_CHAT_NOTIFY ].fade = 6;
-
-	chatHistoryIndex++;
-	if ( chatHistorySize < NUM_CHAT_NOTIFY ) {
-		chatHistorySize++;
-	}
-	chatDataUpdated = true;
-	lastChatLineTime = gameLocal.time;
-}
-
-/*
-===============
-idMultiplayerGame::DrawChat
-===============
-*/
-void idMultiplayerGame::DrawChat() {
-	int i, j;
-	if ( guiChat ) {
-		if ( gameLocal.time - lastChatLineTime > CHAT_FADE_TIME ) {
-			if ( chatHistorySize > 0 ) {
-				for ( i = chatHistoryIndex - chatHistorySize; i < chatHistoryIndex; i++ ) {
-					chatHistory[ i % NUM_CHAT_NOTIFY ].fade--;
-					if ( chatHistory[ i % NUM_CHAT_NOTIFY ].fade < 0 ) {
-						chatHistorySize--; // this assumes the removals are always at the beginning
-					}
-				}
-				chatDataUpdated = true;
-			}
-			lastChatLineTime = gameLocal.time;
-		}
-		if ( chatDataUpdated ) {
-			j = 0;
-			i = chatHistoryIndex - chatHistorySize;
-			while ( i < chatHistoryIndex ) {
-				guiChat->SetStateString( va( "chat%i", j ), chatHistory[ i % NUM_CHAT_NOTIFY ].line );
-				// don't set alpha above 4, the gui only knows that
-				guiChat->SetStateInt( va( "alpha%i", j ), Min( 4, (int)chatHistory[ i % NUM_CHAT_NOTIFY ].fade ) );
-				j++; i++;
-			}
-			while ( j < NUM_CHAT_NOTIFY ) {
-				guiChat->SetStateString( va( "chat%i", j ), "" );
-				j++;
-			}
-			guiChat->Activate( true, gameLocal.time );
-			chatDataUpdated = false;
-		}
-		guiChat->Redraw( gameLocal.time );
+	if ( Etqw_GetRules() != NULL ) {
+		Etqw_HudAddChatLine( temp );
 	}
 }
 
@@ -2200,6 +1320,9 @@ idMultiplayerGame::PrintMessageEvent
 ================
 */
 void idMultiplayerGame::PrintMessageEvent( int to, msg_evt_t evt, int parm1, int parm2 ) {
+	if ( Etqw_GetRules() != NULL && ( evt == MSG_SUICIDE || evt == MSG_KILLED || evt == MSG_KILLEDTEAM || evt == MSG_DIED || evt == MSG_TELEFRAGGED ) ) {
+		return;
+	}
 	switch ( evt ) {
 		case MSG_SUICIDE:
 			assert( parm1 >= 0 );
@@ -2310,6 +1433,9 @@ void idMultiplayerGame::CheckRespawns( idPlayer *spectator ) {
 			continue;
 		}
 		idPlayer *p = static_cast<idPlayer *>(ent);
+		if ( Etqw_GetRules() != NULL && !p->spectating ) {
+			continue;
+		}
 		// once we hit sudden death, nobody respawns till game has ended
 		if ( WantRespawn( p ) || p == spectator ) {
 			if ( gameState == SUDDENDEATH && gameLocal.gameType != GAME_LASTMAN ) {
@@ -2487,28 +1613,11 @@ idMultiplayerGame::MessageMode
 ================
 */
 void idMultiplayerGame::MessageMode( const idCmdArgs &args ) {
-	const char *mode;
-	int imode;
-
 	if ( !gameLocal.isMultiplayer ) {
 		common->Printf( "clientMessageMode: only valid in multiplayer\n" );
 		return;
 	}
-	if ( !mainGui ) {
-		common->Printf( "no local client\n" );
-		return;
-	}
-	mode = args.Argv( 1 );
-	if ( !mode[ 0 ] ) {
-		imode = 0;
-	} else {
-		imode = atoi( mode );
-	}
-	msgmodeGui->SetStateString( "messagemode", imode ? "1" : "0" );
-	msgmodeGui->SetStateString( "chattext", "" );
-	nextMenu = 2;
-	// let the session know that we want our ingame main menu opened
-	gameLocal.sessionCommand = "game_startmenu";
+	UI_HookMessageMode( args );
 }
 
 /*
@@ -2639,23 +1748,6 @@ void idMultiplayerGame::ClientUpdateVote( vote_result_t status, int yesCount, in
 		yesVotes = yesCount;
 		noVotes = noCount;
 	}
-}
-
-/*
-================
-idMultiplayerGame::ClientCallVote
-================
-*/
-void idMultiplayerGame::ClientCallVote( vote_flags_t voteIndex, const char *voteValue ) {
-	idBitMsg	outMsg;
-	byte		msgBuf[ MAX_GAME_MESSAGE_SIZE ];
-
-	// send
-	outMsg.Init( msgBuf, sizeof( msgBuf ) );
-	outMsg.WriteByte( GAME_RELIABLE_MESSAGE_CALLVOTE );
-	outMsg.WriteByte( voteIndex );
-	outMsg.WriteString( voteValue );
-	networkSystem->ClientSendReliableMessage( outMsg );
 }
 
 /*
@@ -2978,7 +2070,7 @@ idMultiplayerGame::ProcessChatMessage
 */
 void idMultiplayerGame::ProcessChatMessage( int clientNum, bool team, const char *name, const char *text, const char *sound ) {
 	idBitMsg	outMsg;
-	byte		msgBuf[ 256 ];
+	byte		msgBuf[ MAX_GAME_MESSAGE_SIZE ];
 	const char *prefix = NULL;
 	int			send_to; // 0 - all, 1 - specs, 2 - team
 	int			i;
@@ -2994,6 +2086,10 @@ void idMultiplayerGame::ProcessChatMessage( int clientNum, bool team, const char
 			return;
 		}
 
+		if ( Etqw_AdminChatBlocked( clientNum, team ) ) {
+			return;
+		}
+
 		if ( p->spectating ) {
 			prefix = "spectating";
 			if ( team || ( !g_spectatorChat.GetBool() && ( gameState == GAMEON || gameState == SUDDENDEATH ) ) ) {
@@ -3004,7 +2100,7 @@ void idMultiplayerGame::ProcessChatMessage( int clientNum, bool team, const char
 				send_to = 0;
 			}
 		} else if ( team ) {
-			prefix = "team";
+			prefix = Etqw_GetRules() != NULL ? NULL : "team";
 			// to team
 			send_to = 2;
 		} else {
@@ -3023,10 +2119,22 @@ void idMultiplayerGame::ProcessChatMessage( int clientNum, bool team, const char
 	} else {
 		prefixed_name = name;
 	}
+	if ( team && p != NULL && !p->spectating && Etqw_GetRules() != NULL ) {
+		prefixed_name += Etqw_ChatLocation( p );
+	}
+	int uiMode = team ? UI_CHAT_MODE_SAY_TEAM : UI_CHAT_MODE_SAY;
+	idStr uiLocation;
+	if ( team && p != NULL && g_showChatLocation.GetBool() ) {
+		uiLocation = va( ", ^L%s^0", Etqw_LocationText( p->GetPhysics()->GetOrigin() ).c_str() );
+	}
+	idStr uiLine = va( "%s%s: %s", name, uiLocation.c_str(), text );
 	outMsg.WriteString( prefixed_name );
 	outMsg.WriteString( text, -1, false );
+	outMsg.WriteByte( uiMode );
+	outMsg.WriteString( uiLine, -1, false );
 	if ( !send_to ) {
 		AddChatLine( "%s^0: %s\n", prefixed_name.c_str(), text );
+		UI_AddChatLine( uiMode, uiLine.c_str() );
 		networkSystem->ServerSendReliableMessage( -1, outMsg );
 		if ( sound ) {
 			PlayGlobalSound( -1, SND_COUNT, sound );
@@ -3043,15 +2151,20 @@ void idMultiplayerGame::ProcessChatMessage( int clientNum, bool team, const char
 				}
 				if ( i == gameLocal.localClientNum ) {
 					AddChatLine( "%s^0: %s\n", prefixed_name.c_str(), text );
+					UI_AddChatLine( uiMode, uiLine.c_str() );
 				} else {
 					networkSystem->ServerSendReliableMessage( i, outMsg );
 				}
-			} else if ( send_to == 2 && static_cast< idPlayer * >( ent )->team == p->team ) {
+			} else if ( send_to == 2 && ( Etqw_GetRules() != NULL ? static_cast< idPlayer * >( ent )->etqwGameTeam == p->etqwGameTeam : static_cast< idPlayer * >( ent )->team == p->team ) ) {
 				if ( sound ) {
 					PlayGlobalSound( i, SND_COUNT, sound );
 				}
-				if ( i == gameLocal.localClientNum ) {
+				if ( i == gameLocal.localClientNum && Etqw_GetRules() != NULL ) {
+					AddChatLine( "^3%s^3: %s\n", prefixed_name.c_str(), text );
+					UI_AddChatLine( uiMode, uiLine.c_str() );
+				} else if ( i == gameLocal.localClientNum ) {
 					AddChatLine( "%s^0: %s\n", prefixed_name.c_str(), text );
+					UI_AddChatLine( uiMode, uiLine.c_str() );
 				} else {
 					networkSystem->ServerSendReliableMessage( i, outMsg );
 				}
@@ -3096,12 +2209,6 @@ void idMultiplayerGame::Precache( void ) {
 	for ( i = 0; i < SND_COUNT; i++ ) {
 		f = fileSystem->OpenFileRead( GlobalSoundStrings[ i ] );
 		fileSystem->CloseFile( f );
-	}
-	// MP guis. just make sure we hit all of them
-	i = 0;
-	while ( MPGuis[ i ] ) {
-		uiManager->FindGui( MPGuis[ i ], true );
-		i++;
 	}
 }
 

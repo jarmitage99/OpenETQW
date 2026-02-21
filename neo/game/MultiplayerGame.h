@@ -66,23 +66,15 @@ typedef struct mpPlayerState_s {
 	int				teamFragCount;	// team kills
 	int				wins;			// wins
 	playerVote_t	vote;			// player's vote
-	bool			scoreBoardUp;	// toggle based on player scoreboard button, used to activate de-activate the scoreboard gui
 	bool			ingame;
 } mpPlayerState_t;
 
-const int NUM_CHAT_NOTIFY	= 5;
-const int CHAT_FADE_TIME	= 400;
 const int FRAGLIMIT_DELAY	= 2000;
 
 const int MP_PLAYER_MINFRAGS = -100;
 const int MP_PLAYER_MAXFRAGS = 100;
 const int MP_PLAYER_MAXWINS	= 100;
 const int MP_PLAYER_MAXPING	= 999;
-
-typedef struct mpChatLine_s {
-	idStr			line;
-	short			fade;			// starts high and decreases, line is removed once reached 0
-} mpChatLine_t;
 
 typedef enum {
 	SND_YOUWIN = 0,
@@ -125,13 +117,9 @@ public:
 
 	void			AddChatLine( const char *fmt, ... ) id_attribute((format(printf,2,3)));
 
-	void			UpdateMainGui( void );
-	idUserInterface*StartMenu( void );
-	const char*		HandleGuiCommands( const char *menuCommand );
-	void			SetMenuSkin( void );
-
 	void			WriteToSnapshot( idBitMsgDelta &msg ) const;
 	void			ReadFromSnapshot( const idBitMsgDelta &msg );
+	int				GetPlayerPing( int clientNum ) const { return playerState[ clientNum ].ping; }
 
 	// game state
 	typedef enum {
@@ -201,7 +189,6 @@ public:
 
 	static void		Vote_f( const idCmdArgs &args );
 	static void		CallVote_f( const idCmdArgs &args );
-	void			ClientCallVote( vote_flags_t voteIndex, const char *voteValue );
 	void			ServerCallVote( int clientNum, const idBitMsg &msg );
 	void			ClientStartVote( int clientNum, const char *voteString );
 	void			ServerStartVote( int clientNum, vote_flags_t voteIndex, const char *voteValue );
@@ -243,7 +230,6 @@ public:
 	void			PlayerStats( int clientNum, char *data, const int len );
 
 private:
-	static const char	*MPGuis[];
 	static const char	*ThrottleVars[];
 	static const char	*ThrottleVarsInEnglish[];
 	static const int	ThrottleDelay[];
@@ -266,7 +252,6 @@ private:
 	idStr			voteValue;				// the data voted upon ( server )
 	idStr			voteString;				// the vote string ( client )
 	bool			voted;					// hide vote box ( client )
-	int				kickVoteMap[ MAX_CLIENTS ];
 
 	// time related
 	int				nextStateSwitch;		// time next state switch
@@ -281,25 +266,6 @@ private:
 	idStr			warmupText;				// text shown in warmup area of screen
 	bool			one, two, three;		// keeps count down voice from repeating
 
-	// guis
-	idUserInterface *scoreBoard;			// scoreboard
-	idUserInterface *spectateGui;			// spectate info
-	idUserInterface *guiChat;				// chat text
-	idUserInterface *mainGui;				// ready / nick / votes etc.
-	idListGUI		*mapList;
-	idUserInterface *msgmodeGui;			// message mode
-	int				currentMenu;			// 0 - none, 1 - mainGui, 2 - msgmodeGui
-	int				nextMenu;				// if 0, will do mainGui
-	bool			bCurrentMenuMsg;		// send menu state updates to server
-
-	// chat data
-	mpChatLine_t	chatHistory[ NUM_CHAT_NOTIFY ];
-	int				chatHistoryIndex;
-	int				chatHistorySize;		// 0 <= x < NUM_CHAT_NOTIFY
-	bool			chatDataUpdated;
-	int				lastChatLineTime;
-
-	// rankings are used by UpdateScoreboard and UpdateHud
 	int				numRankedPlayers;		// ranked players, others may be empty slots or spectators
 	idPlayer *		rankedPlayers[MAX_CLIENTS];
 
@@ -315,13 +281,6 @@ private:
 private:
 	void			UpdatePlayerRanks();
 
-	// updates the passed gui with current score information
-	void			UpdateRankColor( idUserInterface *gui, const char *mask, int i, const idVec3 &vec );
-	void			UpdateScoreboard( idUserInterface *scoreBoard, idPlayer *player );
-
-	void			ClearGuis( void );
-	void			DrawScoreBoard( idPlayer *player );
-	void			UpdateHud( idPlayer *player, idUserInterface *hud );
 	bool			Warmup( void );
 	void			CheckVote( void );
 	bool			AllPlayersReady( void );
@@ -335,11 +294,8 @@ private:
 	void			CycleTourneyPlayers( void );
 	// walk through the tourneyRank to build a wait list for the clients
 	void			UpdateTourneyLine( void );
-	const char *	GameTime( void );
 	void			Clear( void );
 	bool			EnoughClientsToPlay( void );
-	void			ClearChatData( void );
-	void			DrawChat( void );
 	// go through the clients, and see if they want to be respawned, and if the game allows it
 	// called during normal gameplay for death -> respawn cycles
 	// and for a spectator who want back in the game (see param)
@@ -348,8 +304,6 @@ private:
 	// when clients disconnect or join spectate during game, check if we need to end the game
 	void			CheckAbortGame( void );
 	void			MessageMode( const idCmdArgs &args );
-	void			DisableMenu( void );
-	void			SetMapShot( void );
 	// scores in TDM
 	void			TeamScore( int entityNumber, int team, int delta );
 	void			VoiceChat( const idCmdArgs &args, bool team );
