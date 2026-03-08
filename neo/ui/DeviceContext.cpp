@@ -57,29 +57,19 @@ int idDeviceContext::FindFont( const char *name ) {
 	}
 
 	// If the font was not found, try to register it
-	idStr fileName = name;
-	fileName.Replace("fonts", va("fonts/%s", fontLang.c_str()) );
-
 	fontInfoEx_t fontInfo = {}; // DG: initialize this
 	int index = fonts.Append( fontInfo );
-	if ( renderSystem->RegisterFont( fileName, fonts[index] ) ){
+	if ( renderSystem->RegisterFont( name, fonts[index] ) ){
 		idStr::Copynz( fonts[index].name, name, sizeof( fonts[index].name ) );
 		return index;
 	} else {
-		common->Printf( "Could not register font %s [%s]\n", name, fileName.c_str() );
+		common->Printf( "Could not register font %s\n", name );
 		return -1;
 	}
 }
 
 void idDeviceContext::SetupFonts() {
 	fonts.SetGranularity( 1 );
-
-	fontLang = cvarSystem->GetCVarString( "sys_lang" );
-
-	// western european languages can use the english font
-	if ( fontLang == "french" || fontLang == "german" || fontLang == "spanish" || fontLang == "italian" ) {
-		fontLang = "english";
-	}
 
 	// Default font has to be added first
 	FindFont( "fonts" );
@@ -111,24 +101,9 @@ void idDeviceContext::Init() {
 	colorWhite = idVec4(1, 1, 1, 1);
 	colorBlack = idVec4(0, 0, 0, 1);
 	colorNone = idVec4(0, 0, 0, 0);
-	cursorImages[CURSOR_ARROW] = declManager->FindMaterial("ui/assets/guicursor_arrow.tga");
-	cursorImages[CURSOR_HAND] = declManager->FindMaterial("ui/assets/guicursor_hand.tga");
-	scrollBarImages[SCROLLBAR_HBACK] = declManager->FindMaterial("ui/assets/scrollbarh.tga");
-	scrollBarImages[SCROLLBAR_VBACK] = declManager->FindMaterial("ui/assets/scrollbarv.tga");
-	scrollBarImages[SCROLLBAR_THUMB] = declManager->FindMaterial("ui/assets/scrollbar_thumb.tga");
-	scrollBarImages[SCROLLBAR_RIGHT] = declManager->FindMaterial("ui/assets/scrollbar_right.tga");
-	scrollBarImages[SCROLLBAR_LEFT] = declManager->FindMaterial("ui/assets/scrollbar_left.tga");
-	scrollBarImages[SCROLLBAR_UP] = declManager->FindMaterial("ui/assets/scrollbar_up.tga");
-	scrollBarImages[SCROLLBAR_DOWN] = declManager->FindMaterial("ui/assets/scrollbar_down.tga");
+	cursorImages[CURSOR_ARROW] = declManager->FindMaterial("guis/assets/guicursor_arrow.tga");
+	cursorImages[CURSOR_HAND] = cursorImages[CURSOR_ARROW];
 	cursorImages[CURSOR_ARROW]->SetSort( SS_GUI );
-	cursorImages[CURSOR_HAND]->SetSort( SS_GUI );
-	scrollBarImages[SCROLLBAR_HBACK]->SetSort( SS_GUI );
-	scrollBarImages[SCROLLBAR_VBACK]->SetSort( SS_GUI );
-	scrollBarImages[SCROLLBAR_THUMB]->SetSort( SS_GUI );
-	scrollBarImages[SCROLLBAR_RIGHT]->SetSort( SS_GUI );
-	scrollBarImages[SCROLLBAR_LEFT]->SetSort( SS_GUI );
-	scrollBarImages[SCROLLBAR_UP]->SetSort( SS_GUI );
-	scrollBarImages[SCROLLBAR_DOWN]->SetSort( SS_GUI );
 	cursor = CURSOR_ARROW;
 	enableClipping = true;
 	overStrikeMode = true;
@@ -1151,13 +1126,6 @@ int idDeviceContext::MaxCharHeight(float scale) {
 	SetFontByScale(scale);
 	float useScale = scale * useFont->glyphScale;
 	return idMath::FtoiFast( activeFont->maxHeight * useScale );
-}
-
-const idMaterial *idDeviceContext::GetScrollBarImage(int index) {
-	if (index >= SCROLLBAR_HBACK && index < SCROLLBAR_COUNT) {
-		return scrollBarImages[index];
-	}
-	return scrollBarImages[SCROLLBAR_HBACK];
 }
 
 // this only supports left aligned text

@@ -1,0 +1,171 @@
+#include "etqw/ui/UiPrecompiled.h"
+
+#include "etqw/ui/DeclGUITheme.h"
+
+sdDeclGUITheme::sdDeclGUITheme( void ) {
+}
+
+sdDeclGUITheme::~sdDeclGUITheme( void ) {
+	FreeData();
+}
+
+const char* sdDeclGUITheme::DefaultDefinition( void ) const {
+	return						\
+		"{\n"					\
+		"}\n";
+}
+
+bool sdDeclGUITheme::Parse( const char *text, const int textLength ) {
+	idToken token;
+	idParser src;
+
+	src.SetFlags( LEXFL_NOSTRINGCONCAT );
+
+	if ( !src.LoadMemory( text, textLength, GetFileName() ) ) {
+		return false;
+	}
+	src.SkipUntilString( "{" );
+
+	idDict materials;
+	idDict sounds;
+	idDict colors;
+	idDict fonts;
+
+	while( true ) {
+		if ( !src.ReadToken( &token ) ) {
+			src.Error( "sdDeclGUITheme::Parse Unexpected End of File" );
+			return false;
+		}
+
+		if ( !token.Cmp( "}" ) ) {
+			break;
+		}
+
+		if ( !token.Icmp( "sounds" ) ) {
+			sounds.Clear();
+			if ( !sounds.Parse( src ) ) {
+				src.Error( "sdDeclGUITheme::Parse Error Parsing sound table" );
+				return false;
+			}
+			GetSounds().SetDefaults( &sounds );
+		} else if ( !token.Icmp( "materials" ) ) {
+			materials.Clear();
+			if ( !materials.Parse( src ) ) {
+				src.Error( "sdDeclGUITheme::Parse Error material table" );
+				return false;
+			}
+			GetMaterials().SetDefaults( &materials );
+		} else if ( !token.Icmp( "colors" ) ) {
+			colors.Clear();
+			if ( !colors.Parse( src ) ) {
+				src.Error( "sdDeclGUITheme::Parse Error color table" );
+				return false;
+			}
+			GetColors().SetDefaults( &colors );
+		} else if ( !token.Icmp( "fonts" ) ) {
+			fonts.Clear();
+			if ( !fonts.Parse( src ) ) {
+				src.Error( "sdDeclGUITheme::Parse Error fonts table" );
+				return false;
+			}
+			GetFonts().SetDefaults( &fonts );
+		} else {
+			src.Error( "sdDeclGUITheme::Parse Unknown token '%s'", token.c_str() );
+			return false;
+		}
+	}
+
+	const idKeyValue* kv;
+	for ( int i = 0; i < GetMaterials().GetNumKeyVals(); i++ ) {
+		kv = GetMaterials().GetKeyVal( i );
+		if ( kv->GetValue().Length() ) {
+			idLexer src( LEXFL_ALLOWPATHNAMES  );
+			src.LoadMemory( kv->GetValue().c_str(), kv->GetValue().Length(), GetName() );
+			if( src.ReadToken( &token ) ) {
+				declHolder.declMaterialType[ token.c_str() ];
+			}
+		}
+	}
+	for ( int i = 0; i < GetSounds().GetNumKeyVals(); i++ ) {
+		kv = GetSounds().GetKeyVal( i );
+		if ( kv->GetValue().Length() ) {
+			declHolder.declSoundShaderType[ kv->GetValue() ];
+		}
+	}
+	for ( int i = 0; i < GetFonts().GetNumKeyVals(); i++ ) {
+		kv = GetFonts().GetKeyVal( i );
+		if ( kv->GetValue().Length() ) {
+			qhandle_t fontHandle = deviceContext->FindFont( kv->GetValue().c_str() );
+			if ( fontHandle != -1 ) {
+				fontHandles.AddUnique( fontHandle );
+			}
+		}
+	}
+
+	return true;
+}
+
+void sdDeclGUITheme::FreeData( void ) {
+	for ( int i = 0; i < fontHandles.Num(); i++ ) {
+		deviceContext->FreeFont( fontHandles[i] );
+	}
+	fontHandles.Clear();
+
+	globalMaterialTable.Clear();
+	globalSoundTable.Clear();
+	globalColorTable.Clear();
+	globalFontsTable.Clear();
+}
+
+const char* sdDeclGUITheme::GetMaterial( const char* material ) const {
+	if ( material[ 0 ] == '\0' ) {
+		return "_default";
+	}
+
+	const idKeyValue* kv = globalMaterialTable.FindKey( material );
+	if ( !kv ) {
+
+		return "_default";
+	}
+	return kv->GetValue();
+}
+
+const char* sdDeclGUITheme::GetSound( const char* sound ) const {
+	if ( sound[ 0 ] == '\0' ) {
+		return "_efault";
+	}
+
+	const idKeyValue* kv = globalSoundTable.FindKey( sound );
+	if ( !kv ) {
+
+		return "default";
+	}
+	return kv->GetValue();
+}
+
+const idVec4 sdDeclGUITheme::GetColor( const char* color ) const {
+	if ( color[ 0 ] == '\0' ) {
+		return colorWhite;
+	}
+
+	idVec4 out;
+	bool kvFound = globalColorTable.GetVec4( color, "1 1 1 1", out );
+	if ( !kvFound ) {
+
+		return colorWhite;
+	}
+	return out;
+}
+
+const char* sdDeclGUITheme::GetFont( const char* font ) const {
+	if ( font[ 0 ] == '\0' ) {
+		return "_default";
+	}
+
+	const idKeyValue* kv = globalMaterialTable.FindKey( font );
+	if ( !kv ) {
+		gameLocal.DPrintf( "UITheme: Could not find font '%s' in '%s'\n", font, GetName() );
+		return "_default";
+	}
+	return kv->GetValue().c_str();
+}

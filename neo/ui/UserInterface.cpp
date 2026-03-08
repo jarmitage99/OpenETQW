@@ -565,19 +565,23 @@ void idUserInterfaceLocal::DeleteStateVar( const char *varName ) {
 }
 
 void idUserInterfaceLocal::SetStateString( const char *varName, const char *value ) {
+	const idKeyValue *kv = state.FindKey( varName );
+	if ( kv != NULL && kv->GetValue() == value ) {
+		return;
+	}
 	state.Set( varName, value );
 }
 
 void idUserInterfaceLocal::SetStateBool( const char *varName, const bool value ) {
-	state.SetBool( varName, value );
+	SetStateString( varName, va( "%i", value ) );
 }
 
 void idUserInterfaceLocal::SetStateInt( const char *varName, const int value ) {
-	state.SetInt( varName, value );
+	SetStateString( varName, va( "%i", value ) );
 }
 
 void idUserInterfaceLocal::SetStateFloat( const char *varName, const float value ) {
-	state.SetFloat( varName, value );
+	SetStateString( varName, va( "%f", value ) );
 }
 
 const char* idUserInterfaceLocal::GetStateString( const char *varName, const char* defaultString ) const {

@@ -82,8 +82,6 @@ public:
 	void				CstSetSize(int anchor, int anchorTo, float factor);
 	//#modified-fva; END
 
-	const idMaterial	*GetScrollBarImage(int index);
-
 	void				DrawCursor(float *x, float *y, float size);
 	void				SetCursor(int n);
 	// DG: Note: not sure if AdjustCoords() works entirely as it should, but it seems
@@ -127,17 +125,6 @@ public:
 		ALIGN_RIGHT
 	};
 
-	enum {
-		SCROLLBAR_HBACK,
-		SCROLLBAR_VBACK,
-		SCROLLBAR_THUMB,
-		SCROLLBAR_RIGHT,
-		SCROLLBAR_LEFT,
-		SCROLLBAR_UP,
-		SCROLLBAR_DOWN,
-		SCROLLBAR_COUNT
-	};
-
 	//#modified-fva; BEGIN
 	enum {
 		CST_ANCHOR_NONE = -1,
@@ -176,7 +163,6 @@ private:
 	void				Clear( void );
 
 	const idMaterial	*cursorImages[CURSOR_COUNT];
-	const idMaterial	*scrollBarImages[SCROLLBAR_COUNT];
 	const idMaterial	*whiteImage;
 	fontInfoEx_t		*activeFont;
 	fontInfo_t			*useFont;
@@ -198,7 +184,6 @@ private:
 	idList<idRectangle>	clipRects;
 
 	static idList<fontInfoEx_t> fonts;
-	idStr fontLang;
 
 	bool				enableClipping;
 

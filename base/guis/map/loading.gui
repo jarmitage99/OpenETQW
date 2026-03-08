@@ -1,0 +1,25 @@
+windowDef Desktop
+{
+	rect	0, 0, 640, 480
+	backcolor	0, 0, 0, 1
+	float	map_loading	0
+
+	windowDef LoadingText
+	{
+		rect	0, 400, 640, 40
+		text	"Loading..."
+		forecolor	1, 1, 1, 1
+		textscale	0.4
+		textalign	1
+	}
+	windowDef LoadingBarBack
+	{
+		rect	120, 440, 400, 8
+		backcolor	0.2, 0.2, 0.2, 1
+	}
+	windowDef LoadingBar
+	{
+		rect	120, 440, 400 * "Desktop::map_loading", 8
+		backcolor	0.9, 0.6, 0.1, 1
+	}
+}

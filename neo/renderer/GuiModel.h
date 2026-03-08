@@ -35,6 +35,8 @@ class idDemoFile;
 typedef struct {
 	const idMaterial	*material;
 	float				color[4];
+	float				parms[MAX_ENTITY_SHADER_PARMS - 4];
+	bool				colorParms;
 	int					firstVert;
 	int					numVerts;
 	int					firstIndex;
@@ -55,6 +57,9 @@ public:
 
 	// these calls are forwarded from the renderer
 	void	SetColor( float r, float g, float b, float a );
+	void	SetShaderParm( int index, float value );
+	void	SetColorParms( bool fromColor );
+	void	SetMaskRect( float x, float y, float w, float h );
 	void	DrawStretchPic( const idDrawVert *verts, const glIndex_t *indexes, int vertCount, int indexCount, const idMaterial *hShader,
 									bool clip = true, float min_x = 0.0f, float min_y = 0.0f, float max_x = 640.0f, float max_y = 480.0f );
 	void	DrawStretchPic( float x, float y, float w, float h,
@@ -64,6 +69,7 @@ public:
 	//---------------------------
 private:
 	void	AdvanceSurf();
+	void	ApplyMaskCoords( int firstVert );
 	void	EmitSurface( guiModelSurface_t *surf, float modelMatrix[16], float modelViewMatrix[16], bool depthHack );
 
 	guiModelSurface_t		*surf;
@@ -71,4 +77,5 @@ private:
 	idList<guiModelSurface_t>	surfaces;
 	idList<glIndex_t>		indexes;
 	idList<idDrawVert>	verts;
+	float				maskRect[4];
 };

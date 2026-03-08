@@ -41,6 +41,7 @@ idGuiModel::idGuiModel
 idGuiModel::idGuiModel() {
 	indexes.SetGranularity( 1000 );
 	verts.SetGranularity( 1000 );
+	maskRect[0] = maskRect[1] = maskRect[2] = maskRect[3] = 0.0f;
 }
 
 /*
@@ -146,6 +147,8 @@ void idGuiModel::ReadFromDemo( idDemoFile *demo ) {
 		demo->ReadFloat( surf->color[1] );
 		demo->ReadFloat( surf->color[2] );
 		demo->ReadFloat( surf->color[3] );
+		memset( surf->parms, 0, sizeof( surf->parms ) );
+		surf->colorParms = true;
 		demo->ReadInt( surf->firstVert );
 		demo->ReadInt( surf->numVerts );
 		demo->ReadInt( surf->firstIndex );
@@ -180,6 +183,14 @@ void idGuiModel::EmitSurface( guiModelSurface_t *surf, float modelMatrix[16], fl
 	tri->verts = (idDrawVert *)R_FrameAlloc( tri->numVerts * sizeof( tri->verts[0] ) );
 	memcpy( tri->verts, &verts[surf->firstVert], tri->numVerts * sizeof( tri->verts[0] ) );
 
+	byte color[4];
+	for ( int i = 0; i < 4; i++ ) {
+		color[i] = idMath::FtoiFast( idMath::ClampFloat( 0.0f, 1.0f, surf->color[i] ) * 255.0f );
+	}
+	for ( int i = 0; i < tri->numVerts; i++ ) {
+		memcpy( tri->verts[i].color, color, 4 );
+	}
+
 	// move the verts to the vertex cache
 	tri->ambientCache = vertexCache.AllocFrameTemp( tri->verts, tri->numVerts * sizeof( tri->verts[0] ) );
 
@@ -190,7 +201,14 @@ void idGuiModel::EmitSurface( guiModelSurface_t *surf, float modelMatrix[16], fl
 
 	renderEntity_t renderEntity;
 	memset( &renderEntity, 0, sizeof( renderEntity ) );
-	memcpy( renderEntity.shaderParms, surf->color, sizeof( surf->color ) );
+	if ( surf->colorParms ) {
+		memcpy( renderEntity.shaderParms, surf->color, sizeof( surf->color ) );
+	} else {
+		for ( int i = 0; i < 4; i++ ) {
+			renderEntity.shaderParms[ i ] = 1.0f;
+		}
+	}
+	memcpy( renderEntity.shaderParms + 4, surf->parms, sizeof( surf->parms ) );
 
 	viewEntity_t *guiSpace = (viewEntity_t *)R_ClearedFrameAlloc( sizeof( *guiSpace ) );
 	memcpy( guiSpace->modelMatrix, modelMatrix, sizeof( guiSpace->modelMatrix ) );
@@ -316,12 +334,16 @@ void idGuiModel::AdvanceSurf() {
 		s.color[1] = surf->color[1];
 		s.color[2] = surf->color[2];
 		s.color[3] = surf->color[3];
+		memcpy( s.parms, surf->parms, sizeof( s.parms ) );
+		s.colorParms = surf->colorParms;
 		s.material = surf->material;
 	} else {
 		s.color[0] = 1;
 		s.color[1] = 1;
 		s.color[2] = 1;
 		s.color[3] = 1;
+		memset( s.parms, 0, sizeof( s.parms ) );
+		s.colorParms = true;
 		s.material = tr.defaultMaterial;
 	}
 	s.numIndexes = 0;
@@ -358,6 +380,46 @@ void idGuiModel::SetColor( float r, float g, float b, float a ) {
 	surf->color[3] = a;
 }
 
+void idGuiModel::SetShaderParm( int index, float value ) {
+	if ( !glConfig.isInitialized || index < 4 || index >= MAX_ENTITY_SHADER_PARMS ) {
+		return;
+	}
+	if ( surf->parms[ index - 4 ] == value ) {
+		return;
+	}
+	if ( surf->numVerts ) {
+		AdvanceSurf();
+	}
+	surf->parms[ index - 4 ] = value;
+}
+
+void idGuiModel::SetColorParms( bool fromColor ) {
+	if ( !glConfig.isInitialized || surf->colorParms == fromColor ) {
+		return;
+	}
+	if ( surf->numVerts ) {
+		AdvanceSurf();
+	}
+	surf->colorParms = fromColor;
+}
+
+void idGuiModel::SetMaskRect( float x, float y, float w, float h ) {
+	maskRect[0] = x;
+	maskRect[1] = y;
+	maskRect[2] = w;
+	maskRect[3] = h;
+}
+
+void idGuiModel::ApplyMaskCoords( int firstVert ) {
+	if ( maskRect[2] <= 0.0f || maskRect[3] <= 0.0f ) {
+		return;
+	}
+	for ( int i = firstVert; i < verts.Num(); i++ ) {
+		verts[i].normal.x = ( verts[i].xyz.x - maskRect[0] ) / maskRect[2];
+		verts[i].normal.y = ( verts[i].xyz.y - maskRect[1] ) / maskRect[3];
+	}
+}
+
 /*
 =============
 DrawStretchPic
@@ -382,6 +444,7 @@ void idGuiModel::DrawStretchPic( const idDrawVert *dverts, const glIndex_t *dind
 	}
 
 	// add the verts and indexes to the current surface
+	const int firstNewVert = verts.Num();
 
 	if ( clip ) {
 		int i, j;
@@ -454,6 +517,7 @@ void idGuiModel::DrawStretchPic( const idDrawVert *dverts, const glIndex_t *dind
 
 		memcpy( &verts[numVerts], dverts, vertCount * sizeof( verts[0] ) );
 	}
+	ApplyMaskCoords( firstNewVert );
 }
 
 /*
@@ -655,4 +719,5 @@ void idGuiModel::DrawStretchTri( idVec2 p1, idVec2 p2, idVec2 p3, idVec2 t1, idV
 	}
 
 	memcpy( &verts[numVerts], tempVerts, vertCount * sizeof( verts[0] ) );
+	ApplyMaskCoords( numVerts );
 }
