@@ -318,6 +318,9 @@ void Shutdown()
 void NewFrame()
 {
 	D3P_ScopedCPUSample(Imgui_NewFrame);
+	if ( !imgui_initialized ) {
+		return;
+	}
 	// it can happen that NewFrame() is called without EndFrame() having been called
 	// after the last NewFrame() call, for example when D3Radiant is active and in
 	// idSessionLocal::UpdateScreen() Sys_IsWindowVisible() returns false.
@@ -517,6 +520,11 @@ bool ShouldShowCursor()
 		}
 		return false;
 	}
+}
+
+bool IsActive()
+{
+	return openImguiWindows != 0 || haveNewFrame;
 }
 
 void EndFrame()

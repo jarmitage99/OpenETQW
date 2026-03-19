@@ -58,6 +58,8 @@ extern void NewFrame();
 // renders ImGui menus then
 extern void EndFrame();
 
+extern bool IsActive();
+
 extern float GetScale();
 extern void SetScale( float scale );
 
@@ -109,6 +111,7 @@ inline bool ShouldShowCursor() { return false; }
 inline void NewFrame() {}
 
 inline void EndFrame() {}
+inline bool IsActive() { return false; }
 
 inline void OpenWindow( D3ImGuiWindow win ) {}
 
