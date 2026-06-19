@@ -117,6 +117,7 @@ typedef struct serverClient_s {
 	int					lastEmptyTime;
 	int					lastPingTime;
 	int					lastSnapshotTime;
+	int					lastSnapshotFrame;
 	int					lastPacketTime;
 	int					lastInputTime;
 	int					snapshotSequence;
@@ -149,6 +150,7 @@ public:
 	int					GetClientPrediction( int clientNum ) const;
 	int					GetClientTimeSinceLastPacket( int clientNum ) const;
 	int					GetClientTimeSinceLastInput( int clientNum ) const;
+	void				SetBotUserCommand( int clientNum, const usercmd_t &cmd );
 	int					GetClientOutgoingRate( int clientNum ) const;
 	int					GetClientIncomingRate( int clientNum ) const;
 	float				GetClientOutgoingCompression( int clientNum ) const;
@@ -190,6 +192,7 @@ private:
 	challenge_t			challenges[MAX_CHALLENGES];	// to prevent invalid IPs from connecting
 	serverClient_t		clients[MAX_ASYNC_CLIENTS];	// clients
 	usercmd_t			userCmds[MAX_USERCMD_BACKUP][MAX_ASYNC_CLIENTS];
+	usercmd_t			botUserCmds[MAX_ASYNC_CLIENTS];
 
 	int					gameInitId;					// game initialization identification
 	int					gameFrame;					// local game frame
@@ -234,7 +237,7 @@ private:
 	bool				SendEmptyToClient( int clientNum, bool force = false );
 	bool				SendPingToClient( int clientNum );
 	void				SendGameInitToClient( int clientNum );
-	bool				SendSnapshotToClient( int clientNum );
+	bool				SendSnapshotToClient( int clientNum, int time );
 	void				ProcessUnreliableClientMessage( int clientNum, const idBitMsg &msg );
 	void				ProcessReliableClientMessages( int clientNum );
 	void				ProcessChallengeMessage( const netadr_t from, const idBitMsg &msg );
@@ -252,6 +255,7 @@ private:
 	bool				VerifyChecksumMessage( int clientNum, const netadr_t *from, const idBitMsg &msg, idStr &reply ); // if from is NULL, clientNum is used for error messages
 	void				SendReliableMessage( int clientNum, const idBitMsg &msg );				// checks for overflow and disconnects the faulty client
 	int					UpdateTime( int clamp );
+	void				UpdateDrawFraction( void );
 	void				SendEnterGameToClient( int clientNum );
 	void				ProcessDownloadRequestMessage( const netadr_t from, const idBitMsg &msg );
 };

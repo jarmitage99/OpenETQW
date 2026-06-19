@@ -81,6 +81,7 @@ idAsyncServer::idAsyncServer( void ) {
 	gameTimeResidual = 0;
 	memset( challenges, 0, sizeof( challenges ) );
 	memset( userCmds, 0, sizeof( userCmds ) );
+	memset( botUserCmds, 0, sizeof( botUserCmds ) );
 	for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
 		ClearClient( i );
 	}
@@ -175,6 +176,7 @@ void idAsyncServer::Spawn( void ) {
 
 	memset( challenges, 0, sizeof( challenges ) );
 	memset( userCmds, 0, sizeof( userCmds ) );
+	memset( botUserCmds, 0, sizeof( botUserCmds ) );
 	for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
 		ClearClient( i );
 	}
@@ -264,6 +266,10 @@ void idAsyncServer::ExecuteMapChange( void ) {
 	sprintf( mapName, "maps/%s", sessLocal.mapSpawnData.serverInfo.GetString( "si_map" ) );
 	mapName.SetFileExtension( ".map" );
 	ff = fileSystem->FindFile( mapName, !serverReloadingEngine );
+	if ( ff == FIND_NO ) {
+		mapName.SetFileExtension( ".entities" );
+		ff = fileSystem->FindFile( mapName, !serverReloadingEngine );
+	}
 	switch( ff ) {
 	case FIND_NO:
 		common->Printf( "Can't find map %s\n", mapName.c_str() );
@@ -316,6 +322,7 @@ void idAsyncServer::ExecuteMapChange( void ) {
 	gameTime = 0;
 	gameTimeResidual = 0;
 	memset( userCmds, 0, sizeof( userCmds ) );
+	memset( botUserCmds, 0, sizeof( botUserCmds ) );
 
 	if ( idAsyncNetwork::serverDedicated.GetInteger() == 0 ) {
 		InitLocalClient( 0 );
@@ -488,6 +495,12 @@ int idAsyncServer::GetClientTimeSinceLastInput( int clientNum ) const {
 	}
 }
 
+void idAsyncServer::SetBotUserCommand( int clientNum, const usercmd_t &cmd ) {
+	botUserCmds[clientNum] = cmd;
+	botUserCmds[clientNum].gameFrame = gameFrame + 1;
+	botUserCmds[clientNum].gameTime = gameTime + USERCMD_MSEC;
+}
+
 /*
 ==================
 idAsyncServer::GetClientOutgoingRate
@@ -639,6 +652,7 @@ void idAsyncServer::ClearClient( int clientNum ) {
 	client.lastEmptyTime = 0;
 	client.lastPingTime = 0;
 	client.lastSnapshotTime = 0;
+	client.lastSnapshotFrame = 0;
 	client.lastPacketTime = 0;
 	client.lastInputTime = 0;
 	client.snapshotSequence = 0;
@@ -674,6 +688,7 @@ void idAsyncServer::InitClient( int clientNum, int clientId, int clientRate ) {
 	client.lastEmptyTime = serverTime;
 	client.lastPingTime = serverTime;
 	client.lastSnapshotTime = serverTime;
+	client.lastSnapshotFrame = gameFrame;
 	client.lastPacketTime = serverTime;
 	client.lastInputTime = serverTime;
 	client.acknowledgeSnapshotSequence = 0;
@@ -1137,7 +1152,7 @@ void idAsyncServer::SendGameInitToClient( int clientNum ) {
 idAsyncServer::SendSnapshotToClient
 ==================
 */
-bool idAsyncServer::SendSnapshotToClient( int clientNum ) {
+bool idAsyncServer::SendSnapshotToClient( int clientNum, int time ) {
 	int			i, j, index, numUsercmds;
 	idBitMsg	msg;
 	byte		msgBuf[MAX_MESSAGE_SIZE];
@@ -1146,7 +1161,14 @@ bool idAsyncServer::SendSnapshotToClient( int clientNum ) {
 
 	serverClient_t &client = clients[clientNum];
 
-	if ( serverTime - client.lastSnapshotTime < idAsyncNetwork::serverSnapshotDelay.GetInteger() ) {
+	const int snapshotDelay = idAsyncNetwork::serverSnapshotDelay.GetInteger();
+	const int snapshotFrames = Max( 1, ( snapshotDelay + USERCMD_MSEC - 1 ) / USERCMD_MSEC );
+	const int slotFrame = gameFrame - ( ( gameFrame - clientNum ) % snapshotFrames + snapshotFrames ) % snapshotFrames;
+	if ( idAsyncNetwork::serverBalanceSnapshotTimes.GetBool() ) {
+		if ( slotFrame <= client.lastSnapshotFrame ) {
+			return false;
+		}
+	} else if ( time - client.lastSnapshotTime < snapshotDelay ) {
 		return false;
 	}
 
@@ -1168,18 +1190,30 @@ bool idAsyncServer::SendSnapshotToClient( int clientNum ) {
 	msg.WriteShort( idMath::ClampShort( client.clientAheadTime ) );
 
 	// write the game snapshot
+	const int headerSize = msg.GetSize();
 	game->ServerWriteSnapshot( clientNum, client.snapshotSequence, msg, clientInPVS, MAX_ASYNC_CLIENTS );
+	const int gameSize = msg.GetSize();
 
 	// write the latest user commands from the other clients in the PVS to the snapshot
 	for ( last = NULL, i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
 		serverClient_t &client = clients[i];
 
-		if ( client.clientState == SCS_FREE || i == clientNum ) {
+		const bool isBot = client.clientState == SCS_FREE && botUserCmds[i].gameFrame == gameFrame;
+
+		if ( ( client.clientState == SCS_FREE && !isBot ) || i == clientNum ) {
 			continue;
 		}
 
 		// if the client is not in the PVS
 		if ( !( clientInPVS[i >> 3] & ( 1 << ( i & 7 ) ) ) ) {
+			continue;
+		}
+
+		if ( isBot ) {
+			msg.WriteByte( i );
+			msg.WriteByte( 1 );
+			idAsyncNetwork::WriteUserCmdDelta( msg, botUserCmds[i], last );
+			last = &botUserCmds[i];
 			continue;
 		}
 
@@ -1197,9 +1231,14 @@ bool idAsyncServer::SendSnapshotToClient( int clientNum ) {
 	}
 	msg.WriteByte( MAX_ASYNC_CLIENTS );
 
-	client.channel.SendMessage( serverPort, serverTime, msg );
+	if ( idAsyncNetwork::verbose.GetInteger() == 2 ) {
+		common->Printf( "snapshot size to client %d: game %d bytes, usercmds %d bytes, total %d bytes\n", clientNum, gameSize - headerSize, msg.GetSize() - gameSize, msg.GetSize() );
+	}
 
-	client.lastSnapshotTime = serverTime;
+	client.channel.SendMessage( serverPort, time, msg );
+
+	client.lastSnapshotTime = time;
+	client.lastSnapshotFrame = slotFrame;
 	client.snapshotSequence++;
 	client.numDuplicatedUsercmds = 0;
 
@@ -1682,12 +1721,6 @@ void idAsyncServer::ProcessConnectMessage( const netadr_t from, const idBitMsg &
 	challenge = msg.ReadInt();
 	clientId = msg.ReadShort();
 	clientRate = msg.ReadInt();
-
-	// check the client data - only for non pure servers
-	if ( !sessLocal.mapSpawnData.serverInfo.GetInt( "si_pure" ) && clientDataChecksum != serverDataChecksum ) {
-		PrintOOB( from, SERVER_PRINT_MISC, "#str_04842" );
-		return;
-	}
 
 	if ( ( ichallenge = ValidateChallenge( from, challenge, clientId ) ) == -1 ) {
 		return;
@@ -2371,13 +2404,15 @@ void idAsyncServer::RunFrame( void ) {
 
 	gameTimeResidual += msec;
 
+	const bool listenServer = localClientNum >= 0;
+
 	// spin in place processing incoming packets until enough time lapsed to run a new game frame
 	do {
 
 		do {
 
 			// blocking read with game time residual timeout
-			newPacket = serverPort.GetPacketBlocking( from, msgBuf, size, sizeof( msgBuf ), USERCMD_MSEC - gameTimeResidual - 1 );
+			newPacket = serverPort.GetPacketBlocking( from, msgBuf, size, sizeof( msgBuf ), listenServer ? 0 : USERCMD_MSEC - gameTimeResidual - 1 );
 			if ( newPacket ) {
 				msg.Init( msgBuf, sizeof( msgBuf ) );
 				msg.SetSize( size );
@@ -2391,6 +2426,11 @@ void idAsyncServer::RunFrame( void ) {
 			gameTimeResidual += msec;
 
 		} while( newPacket );
+
+		if ( listenServer && gameTimeResidual < USERCMD_MSEC ) {
+			UpdateDrawFraction();
+			return;
+		}
 
 	} while( gameTimeResidual < USERCMD_MSEC );
 
@@ -2450,6 +2490,21 @@ void idAsyncServer::RunFrame( void ) {
 		gameFrame++;
 		gameTime += USERCMD_MSEC;
 		gameTimeResidual -= USERCMD_MSEC;
+
+		if ( idAsyncNetwork::serverBalanceSnapshotTimes.GetBool() ) {
+			DuplicateUsercmds( gameFrame, gameTime );
+			const int frameTime = serverTime - gameTimeResidual;
+			for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
+				serverClient_t &client = clients[i];
+				if ( client.clientState != SCS_INGAME || i == localClientNum ) {
+					continue;
+				}
+				if ( !client.channel.ReadyToSend( frameTime ) || client.channel.UnsentFragmentsLeft() ) {
+					continue;
+				}
+				SendSnapshotToClient( i, frameTime );
+			}
+		}
 	}
 
 	// duplicate usercmds so there is always at least one available to send with snapshots
@@ -2480,7 +2535,7 @@ void idAsyncServer::RunFrame( void ) {
 		}
 
 		if ( client.clientState == SCS_INGAME ) {
-			if ( !SendSnapshotToClient( i ) ) {
+			if ( !SendSnapshotToClient( i, serverTime ) ) {
 				SendPingToClient( i );
 			}
 		} else {
@@ -2519,6 +2574,15 @@ void idAsyncServer::RunFrame( void ) {
 	}
 
 	idAsyncNetwork::serverMaxClientRate.ClearModified();
+
+	UpdateDrawFraction();
+}
+
+void idAsyncServer::UpdateDrawFraction( void ) {
+	const float sinceUpdate = (float)( Sys_MillisecondsPrecise() - realTime );
+	game->SetDrawFraction( ( gameTimeResidual + sinceUpdate ) / USERCMD_MSEC );
+	float angles[3];
+	game->SetDrawViewAngles( localClientNum >= 0 && usercmdGen->PreviewViewAngles( angles ), angles );
 }
 
 /*

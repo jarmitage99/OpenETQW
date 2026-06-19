@@ -143,6 +143,7 @@ public:
 	static idCVar			allowCheats;					// allow cheats
 	static idCVar			serverDedicated;				// if set run a dedicated server
 	static idCVar			serverSnapshotDelay;			// number of milliseconds between snapshots
+	static idCVar			serverBalanceSnapshotTimes;
 	static idCVar			serverMaxClientRate;			// maximum outgoing rate to clients
 	static idCVar			clientMaxRate;					// maximum rate from server requested by client
 	static idCVar			serverMaxUsercmdRelay;			// maximum number of usercmds relayed to other clients
@@ -184,7 +185,6 @@ private:
 	static void				RemoteConsole_f( const idCmdArgs &args );
 	static void				Heartbeat_f( const idCmdArgs &args );
 	static void				Kick_f( const idCmdArgs &args );
-	static void				CheckNewVersion_f( const idCmdArgs &args );
 	static void				UpdateUI_f( const idCmdArgs &args );
 };
 

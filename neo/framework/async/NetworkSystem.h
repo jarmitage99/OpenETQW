@@ -30,6 +30,9 @@ If you have questions concerning this license or the applicable additional terms
 #define __NETWORKSYSTEM_H__
 
 #include "idlib/BitMsg.h"
+#include "framework/UsercmdGen.h"
+
+class idDict;
 
 /*
 ===============================================================================
@@ -59,6 +62,18 @@ public:
 	virtual int				ClientGetOutgoingRate( void );
 	virtual int				ClientGetIncomingRate( void );
 	virtual float			ClientGetIncomingPacketLoss( void );
+
+	virtual void			ClientStartLANScan( void );
+	virtual bool			ClientIsScanningLAN( void );
+	virtual int				ClientGetNumScannedServers( void );
+	virtual const char *	ClientGetScannedServerAddress( int index );
+	virtual const idDict *	ClientGetScannedServerInfo( int index );
+	virtual int				ClientGetScannedServerPing( int index );
+	virtual int				ClientGetScannedServerNumClients( int index );
+	virtual const char *	ClientGetScannedServerClientName( int index, int clientIndex );
+	virtual int				ClientGetScannedServerClientPing( int index, int clientIndex );
+
+	virtual void			ServerSetBotUserCommand( int clientNum, const usercmd_t &cmd );
 };
 
 extern idNetworkSystem *	networkSystem;

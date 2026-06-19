@@ -80,6 +80,12 @@ int idNetworkSystem::ServerGetClientPrediction( int clientNum ) {
 	return 0;
 }
 
+void idNetworkSystem::ServerSetBotUserCommand( int clientNum, const usercmd_t &cmd ) {
+	if ( idAsyncNetwork::server.IsActive() ) {
+		idAsyncNetwork::server.SetBotUserCommand( clientNum, cmd );
+	}
+}
+
 /*
 ==================
 idNetworkSystem::ServerGetClientTimeSinceLastPacket
@@ -211,4 +217,41 @@ float idNetworkSystem::ClientGetIncomingPacketLoss( void ) {
 		return idAsyncNetwork::client.GetIncomingPacketLoss();
 	}
 	return 0.0f;
+}
+
+void idNetworkSystem::ClientStartLANScan( void ) {
+	idAsyncNetwork::client.serverList.Clear();
+	idAsyncNetwork::client.GetLANServers();
+}
+
+bool idNetworkSystem::ClientIsScanningLAN( void ) {
+	return idAsyncNetwork::client.serverList.GetState() == idServerScan::LAN_SCAN;
+}
+
+int idNetworkSystem::ClientGetNumScannedServers( void ) {
+	return idAsyncNetwork::client.serverList.Num();
+}
+
+const char *idNetworkSystem::ClientGetScannedServerAddress( int index ) {
+	return Sys_NetAdrToString( idAsyncNetwork::client.serverList[ index ].adr );
+}
+
+const idDict *idNetworkSystem::ClientGetScannedServerInfo( int index ) {
+	return &idAsyncNetwork::client.serverList[ index ].serverInfo;
+}
+
+int idNetworkSystem::ClientGetScannedServerPing( int index ) {
+	return idAsyncNetwork::client.serverList[ index ].ping;
+}
+
+int idNetworkSystem::ClientGetScannedServerNumClients( int index ) {
+	return idAsyncNetwork::client.serverList[ index ].clients;
+}
+
+const char *idNetworkSystem::ClientGetScannedServerClientName( int index, int clientIndex ) {
+	return idAsyncNetwork::client.serverList[ index ].nickname[ clientIndex ];
+}
+
+int idNetworkSystem::ClientGetScannedServerClientPing( int index, int clientIndex ) {
+	return idAsyncNetwork::client.serverList[ index ].pings[ clientIndex ];
 }

@@ -39,6 +39,46 @@ If you have questions concerning this license or the applicable additional terms
 const int SETUP_CONNECTION_RESEND_TIME	= 1000;
 const int EMPTY_RESEND_TIME				= 500;
 const int PREDICTION_FAST_ADJUST		= 4;
+const float PREDICTION_SLEW			= 0.1f;
+
+struct retailMessage_t {
+	const char *	reason;
+	const char *	message;
+	bool			wait;
+};
+
+static const retailMessage_t retailDenyMessages[] = {
+	{ "#str_07134", "game/errors/permban", false },
+	{ "#str_07139", "game/errors/serverspawning", true },
+	{ "#str_07140", "game/errors/serverbadsetup", true },
+	{ "#str_07141", "game/errors/serverfull", true },
+	{ "#str_07142", "game/errors/serverbadsetup", true },
+	{ "#str_04842", "game/errors/servernosync", false },
+	{ "#str_04843", "game/errors/serveronlylan", false },
+	{ "#str_04844", "game/errors/servernosync", false },
+	{ "#str_04845", "game/errors/serverfull", true },
+	{ NULL, NULL, false }
+};
+
+static const retailMessage_t retailDisconnectMessages[] = {
+	{ "#str_07134", "engine/disconnect/kicked", false },
+	{ "#str_07135", "engine/disconnect/shutdown", false },
+	{ "#str_07137", "engine/disconnect/timedout", false },
+	{ NULL, NULL, false }
+};
+
+static const retailMessage_t *FindRetailMessage( const retailMessage_t *messages, const char *reason ) {
+	for ( int i = 0; messages[ i ].reason != NULL; i++ ) {
+		if ( idStr::Cmp( messages[ i ].reason, reason ) == 0 ) {
+			return &messages[ i ];
+		}
+	}
+	return NULL;
+}
+
+static bool GameUsesMessageBox( void ) {
+	return game != NULL && game->UsesGameMenus();
+}
 
 /*
 ==================
@@ -47,7 +87,6 @@ idAsyncClient::idAsyncClient
 */
 idAsyncClient::idAsyncClient( void ) {
 	guiNetMenu = NULL;
-	updateState = UPDATE_NONE;
 	Clear();
 }
 
@@ -66,6 +105,8 @@ void idAsyncClient::Clear( void ) {
 	clientState = CS_DISCONNECTED;
 	clientPrediction = 0;
 	clientPredictTime = 0;
+	clientDrawPredictTime = 0.0f;
+	frameTimeFraction = 0.0f;
 	serverId = 0;
 	serverChallenge = 0;
 	serverMessageSequence = 0;
@@ -83,7 +124,6 @@ void idAsyncClient::Clear( void ) {
 	memset( userCmds, 0, sizeof( userCmds ) );
 	backgroundDownload.completed = true;
 	lastRconTime = 0;
-	showUpdateMessage = false;
 	lastFrameDelta = 0;
 
 	dlRequest = -1;
@@ -100,10 +140,6 @@ idAsyncClient::Shutdown
 */
 void idAsyncClient::Shutdown( void ) {
 	guiNetMenu = NULL;
-	updateMSG.Clear();
-	updateURL.Clear();
-	updateFile.Clear();
-	updateFallback.Clear();
 	backgroundDownload.url.url.Clear();
 	dlList.Clear();
 }
@@ -214,6 +250,11 @@ void idAsyncClient::ConnectToServer( const netadr_t adr ) {
 
 	guiNetMenu = uiManager->FindGui( "guis/netmenu.gui", true, false, true );
 	guiNetMenu->SetStateString( "status", va( common->GetLanguageDict()->GetString( "#str_06749" ), Sys_NetAdrToString( adr ) ) );
+	if ( GameUsesMessageBox() ) {
+		session->StartMenu();
+		game->MessageBox( GAME_MSGBOX_ABORT, "guis/errors/pleasewait", "game/messages/connectingtoserver", Sys_NetAdrToString( adr ) );
+		return;
+	}
 	session->SetGUI( guiNetMenu, HandleGuiCommand );
 }
 
@@ -244,6 +285,10 @@ void idAsyncClient::ConnectToServer( const char *address ) {
 		adr = serverList[ serverNum ].adr;
 	} else {
 		if ( !Sys_StringToNetAdr( address, &adr, true ) ) {
+			if ( GameUsesMessageBox() ) {
+				game->MessageBox( GAME_MSGBOX_OK, "game/errors/connectfailed", "game/errors/couldntresolve", address );
+				return;
+			}
 			session->MessageBox( MSG_OK, va( common->GetLanguageDict()->GetString( "#str_06734" ), address ), common->GetLanguageDict()->GetString( "#str_06735" ), true );
 			return;
 		}
@@ -923,17 +968,6 @@ void idAsyncClient::ProcessReliableMessagePure( const idBitMsg &msg ) {
 }
 
 /*
-===============
-idAsyncClient::ReadLocalizedServerString
-===============
-*/
-void idAsyncClient::ReadLocalizedServerString( const idBitMsg &msg, char *out, int maxLen ) {
-	msg.ReadString( out, maxLen );
-	// look up localized string. if the message is not an #str_ format, we'll just get it back unchanged
-	idStr::snPrintf( out, maxLen - 1, "%s", common->GetLanguageDict()->GetString( out ) );
-}
-
-/*
 ==================
 idAsyncClient::ProcessReliableServerMessages
 ==================
@@ -998,12 +1032,19 @@ void idAsyncClient::ProcessReliableServerMessages( void ) {
 			}
 			case SERVER_RELIABLE_MESSAGE_DISCONNECT: {
 				int clientNum;
+				char reason[MAX_STRING_CHARS];
 				char string[MAX_STRING_CHARS];
 				clientNum = msg.ReadInt( );
-				ReadLocalizedServerString( msg, string, MAX_STRING_CHARS );
+				msg.ReadString( reason, MAX_STRING_CHARS );
+				idStr::snPrintf( string, MAX_STRING_CHARS - 1, "%s", common->GetLanguageDict()->GetString( reason ) );
 				if ( clientNum == idAsyncClient::clientNum ) {
 					session->Stop();
-					session->MessageBox( MSG_OK, string, common->GetLanguageDict()->GetString ( "#str_04319" ), true );
+					if ( GameUsesMessageBox() ) {
+						const retailMessage_t *retail = FindRetailMessage( retailDisconnectMessages, reason );
+						game->MessageBox( GAME_MSGBOX_OK, "game/errors/disconnectedfromserver", retail != NULL ? retail->message : NULL, string );
+					} else {
+						session->MessageBox( MSG_OK, string, common->GetLanguageDict()->GetString ( "#str_04319" ), true );
+					}
 					session->StartMenu();
 				} else {
 					common->Printf( "client %d %s\n", clientNum, string );
@@ -1156,7 +1197,11 @@ void idAsyncClient::ProcessDisconnectMessage( const netadr_t from, const idBitMs
 		return;
 	}
 	session->Stop();
-	session->MessageBox( MSG_OK, common->GetLanguageDict()->GetString ( "#str_04320" ), NULL, true );
+	if ( GameUsesMessageBox() ) {
+		game->MessageBox( GAME_MSGBOX_OK, "game/errors/error", "game/errors/disconnectedfromserver", NULL );
+	} else {
+		session->MessageBox( MSG_OK, common->GetLanguageDict()->GetString ( "#str_04320" ), NULL, true );
+	}
 	session->StartMenu();
 }
 
@@ -1202,12 +1247,42 @@ void idAsyncClient::ProcessInfoResponseMessage( const netadr_t from, const idBit
 	common->Printf( "%d: server %s - protocol %d.%d - %s\n", index, Sys_NetAdrToString( serverInfo.adr ), protocol >> 16, protocol & 0xffff, serverInfo.serverInfo.GetString( "si_name" ) );
 }
 
+static bool ShowRetailDenyMessage( int opcode, int gameOpcode, const char *reason, const char *text ) {
+	if ( opcode == SERVER_PRINT_GAMEDENY && gameOpcode == ALLOW_BADPASS ) {
+		game->MessageBox( GAME_MSGBOX_NEED_PASSWORD, "game/errors/error", "game/errors/needpass", NULL );
+		return true;
+	}
+	const char *message = NULL;
+	bool wait = false;
+	if ( opcode == SERVER_PRINT_BADPROTOCOL ) {
+		message = "game/errors/serverwrongversion";
+	} else {
+		const retailMessage_t *retail = FindRetailMessage( retailDenyMessages, reason );
+		if ( retail != NULL ) {
+			message = retail->message;
+			wait = retail->wait;
+		} else if ( opcode == SERVER_PRINT_GAMEDENY ) {
+			wait = gameOpcode == ALLOW_NOTYET;
+		} else {
+			return false;
+		}
+	}
+	if ( wait ) {
+		game->MessageBox( GAME_MSGBOX_ABORT, "guis/errors/pleasewait", message, text );
+		return true;
+	}
+	cmdSystem->BufferCommandText( CMD_EXEC_NOW, "disconnect" );
+	game->MessageBox( GAME_MSGBOX_OK, "game/errors/connectdenied", message, text );
+	return true;
+}
+
 /*
 ==================
 idAsyncClient::ProcessPrintMessage
 ==================
 */
 void idAsyncClient::ProcessPrintMessage( const netadr_t from, const idBitMsg &msg ) {
+	char		reason[ MAX_STRING_CHARS ];
 	char		string[ MAX_STRING_CHARS ];
 	int			opcode;
 	int			game_opcode = ALLOW_YES;
@@ -1217,9 +1292,14 @@ void idAsyncClient::ProcessPrintMessage( const netadr_t from, const idBitMsg &ms
 	if ( opcode == SERVER_PRINT_GAMEDENY ) {
 		game_opcode = msg.ReadInt();
 	}
-	ReadLocalizedServerString( msg, string, MAX_STRING_CHARS );
+	msg.ReadString( reason, MAX_STRING_CHARS );
+	idStr::snPrintf( string, MAX_STRING_CHARS - 1, "%s", common->GetLanguageDict()->GetString( reason ) );
 	common->Printf( "%s\n", string );
 	guiNetMenu->SetStateString( "status", string );
+	if ( clientState == CS_CONNECTING && GameUsesMessageBox() && ShowRetailDenyMessage( opcode, game_opcode, reason, string ) ) {
+		ClearPendingPackets();
+		return;
+	}
 	if ( opcode == SERVER_PRINT_GAMEDENY ) {
 		if ( game_opcode == ALLOW_BADPASS ) {
 			retpass = session->MessageBox( MSG_PROMPT, common->GetLanguageDict()->GetString ( "#str_04321" ), string, true, "passprompt_ok" );
@@ -1345,31 +1425,6 @@ void idAsyncClient::ProcessAuthKeyMessage( const netadr_t from, const idBitMsg &
 		common->Printf( "guid set to %s\n", read_string );
 		session->CDKeysAuthReply( true, NULL );
 	}
-}
-
-/*
-==================
-idAsyncClient::ProcessVersionMessage
-==================
-*/
-void idAsyncClient::ProcessVersionMessage( const netadr_t from, const idBitMsg &msg ) {
-	char string[ MAX_STRING_CHARS ];
-
-	if ( updateState != UPDATE_SENT ) {
-		common->Printf( "ProcessVersionMessage: version reply, != UPDATE_SENT\n" );
-		return;
-	}
-
-	common->Printf( "A new version is available\n" );
-	msg.ReadString( string, MAX_STRING_CHARS );
-	updateMSG = string;
-	updateDirectDownload = ( msg.ReadByte() != 0 );
-	msg.ReadString( string, MAX_STRING_CHARS );
-	updateURL = string;
-	updateMime = (dlMime_t)msg.ReadByte();
-	msg.ReadString( string, MAX_STRING_CHARS );
-	updateFallback = string;
-	updateState = UPDATE_READY;
 }
 
 /*
@@ -1528,11 +1583,6 @@ void idAsyncClient::ConnectionlessMessage( const netadr_t from, const idBitMsg &
 
 		if ( idStr::Icmp( string, "authKey" ) == 0 ) {
 			ProcessAuthKeyMessage( from, msg );
-			return;
-		}
-
-		if ( idStr::Icmp( string, "newVersion" ) == 0 ) {
-			ProcessVersionMessage( from, msg );
 			return;
 		}
 	}
@@ -1770,13 +1820,23 @@ void idAsyncClient::RunFrame( void ) {
 
 	gameTimeResidual += msec;
 
+	const float slew = msec * PREDICTION_SLEW;
+	const float predictError = clientPredictTime - clientDrawPredictTime;
+	if ( idMath::Fabs( predictError ) > USERCMD_MSEC ) {
+		clientDrawPredictTime = clientPredictTime;
+	} else {
+		clientDrawPredictTime += idMath::ClampFloat( -slew, slew, predictError );
+	}
+
+	const bool inGame = clientState == CS_INGAME;
+
 	// spin in place processing incoming packets until enough time lapsed to run a new game frame
 	do {
 
 		do {
 
 			// blocking read with game time residual timeout
-			newPacket = clientPort.GetPacketBlocking( from, msgBuf, size, sizeof( msgBuf ), USERCMD_MSEC - ( gameTimeResidual + clientPredictTime ) - 1 );
+			newPacket = clientPort.GetPacketBlocking( from, msgBuf, size, sizeof( msgBuf ), inGame ? 0 : USERCMD_MSEC - ( gameTimeResidual + clientPredictTime ) - 1 );
 			if ( newPacket ) {
 				msg.Init( msgBuf, sizeof( msgBuf ) );
 				msg.SetSize( size );
@@ -1789,7 +1849,15 @@ void idAsyncClient::RunFrame( void ) {
 
 		} while( newPacket );
 
-	} while( gameTimeResidual + clientPredictTime < USERCMD_MSEC );
+		frameTimeFraction = (float)( Sys_MillisecondsPrecise() - realTime );
+
+		if ( inGame && clientState == CS_INGAME && gameTimeResidual + clientDrawPredictTime + frameTimeFraction < USERCMD_MSEC ) {
+			RunPrediction();
+			UpdateDrawFraction();
+			return;
+		}
+
+	} while( gameTimeResidual + clientDrawPredictTime + frameTimeFraction < USERCMD_MSEC );
 
 	// update server list
 	serverList.RunFrame();
@@ -1838,12 +1906,12 @@ void idAsyncClient::RunFrame( void ) {
 		cvarSystem->ClearModifiedFlags( CVAR_USERINFO );
 	}
 
-	if ( gameTimeResidual + clientPredictTime >= USERCMD_MSEC ) {
+	if ( gameTimeResidual + clientDrawPredictTime + frameTimeFraction >= USERCMD_MSEC ) {
 		lastFrameDelta = 0;
 	}
 
 	// generate user commands for the predicted time
-	while ( gameTimeResidual + clientPredictTime >= USERCMD_MSEC ) {
+	while ( gameTimeResidual + clientDrawPredictTime + frameTimeFraction >= USERCMD_MSEC ) {
 
 		// send the user commands of this client to the server
 		SendUsercmdsToServer();
@@ -1853,26 +1921,45 @@ void idAsyncClient::RunFrame( void ) {
 		gameTime += USERCMD_MSEC;
 		gameTimeResidual -= USERCMD_MSEC;
 
-		// run from the snapshot up to the local game frame
-		while ( snapshotGameFrame < gameFrame ) {
-
-			lastFrameDelta++;
-
-			// duplicate usercmds for clients if no new ones are available
-			DuplicateUsercmds( snapshotGameFrame, snapshotGameTime );
-
-			// indicate the last prediction frame before a render
-			bool lastPredictFrame = ( snapshotGameFrame + 1 >= gameFrame && gameTimeResidual + clientPredictTime < USERCMD_MSEC );
-
-			// run client prediction
-			gameReturn_t ret = game->ClientPrediction( clientNum, userCmds[ snapshotGameFrame & ( MAX_USERCMD_BACKUP - 1 ) ], lastPredictFrame );
-
-			idAsyncNetwork::ExecuteSessionCommand( ret.sessionCommand );
-
-			snapshotGameFrame++;
-			snapshotGameTime += USERCMD_MSEC;
-		}
+		RunPrediction();
 	}
+
+	UpdateDrawFraction();
+}
+
+void idAsyncClient::RunPrediction( void ) {
+	static double predictMsecCarry = 0.0;
+	// run from the snapshot up to the local game frame
+	while ( snapshotGameFrame < gameFrame ) {
+
+		lastFrameDelta++;
+
+		// duplicate usercmds for clients if no new ones are available
+		DuplicateUsercmds( snapshotGameFrame, snapshotGameTime );
+
+		// indicate the last prediction frame before a render
+		bool lastPredictFrame = ( snapshotGameFrame + 1 >= gameFrame && gameTimeResidual + clientDrawPredictTime + frameTimeFraction < USERCMD_MSEC );
+
+		// run client prediction
+		const double predictStart = Sys_MillisecondsPrecise();
+		gameReturn_t ret = game->ClientPrediction( clientNum, userCmds[ snapshotGameFrame & ( MAX_USERCMD_BACKUP - 1 ) ], lastPredictFrame );
+		predictMsecCarry += Sys_MillisecondsPrecise() - predictStart;
+		const int predictMsec = static_cast< int >( predictMsecCarry );
+		time_gameFrame += predictMsec;
+		predictMsecCarry -= predictMsec;
+
+		idAsyncNetwork::ExecuteSessionCommand( ret.sessionCommand );
+
+		snapshotGameFrame++;
+		snapshotGameTime += USERCMD_MSEC;
+	}
+}
+
+void idAsyncClient::UpdateDrawFraction( void ) {
+	const float sinceUpdate = (float)( Sys_MillisecondsPrecise() - realTime );
+	game->SetDrawFraction( ( gameTimeResidual + clientDrawPredictTime + sinceUpdate ) / USERCMD_MSEC );
+	float angles[3];
+	game->SetDrawViewAngles( usercmdGen->PreviewViewAngles( angles ), angles );
 }
 
 /*
@@ -1890,132 +1977,14 @@ void idAsyncClient::PacifierUpdate( void ) {
 
 /*
 ==================
-idAsyncClient::SendVersionCheck
-==================
-*/
-void idAsyncClient::SendVersionCheck( bool fromMenu ) {
-	idBitMsg	msg;
-	byte		msgBuf[MAX_MESSAGE_SIZE];
-
-	if ( updateState != UPDATE_NONE && !fromMenu ) {
-		common->DPrintf( "up-to-date check was already performed\n" );
-		return;
-	}
-
-	InitPort();
-	msg.Init( msgBuf, sizeof( msgBuf ) );
-	msg.WriteShort( CONNECTIONLESS_MESSAGE_ID );
-	msg.WriteString( "versionCheck" );
-	msg.WriteInt( ASYNC_PROTOCOL_VERSION );
-	msg.WriteString( cvarSystem->GetCVarString( "si_version" ) );
-	msg.WriteString( cvarSystem->GetCVarString( "com_guid" ) );
-	clientPort.SendPacket( idAsyncNetwork::GetMasterAddress(), msg.GetData(), msg.GetSize() );
-
-	common->DPrintf( "sent a version check request\n" );
-
-	updateState = UPDATE_SENT;
-	updateSentTime = clientTime;
-	showUpdateMessage = fromMenu;
-}
-
-/*
-==================
-idAsyncClient::SendVersionDLUpdate
-
-sending those packets is not strictly necessary. just a way to tell the update server
-about what is going on. allows the update server to have a more precise view of the overall
-network load for the updates
-==================
-*/
-void idAsyncClient::SendVersionDLUpdate( int state ) {
-	idBitMsg	msg;
-	byte		msgBuf[MAX_MESSAGE_SIZE];
-
-	msg.Init( msgBuf, sizeof( msgBuf ) );
-	msg.WriteShort( CONNECTIONLESS_MESSAGE_ID );
-	msg.WriteString( "versionDL" );
-	msg.WriteInt( ASYNC_PROTOCOL_VERSION );
-	msg.WriteShort( state );
-	clientPort.SendPacket( idAsyncNetwork::GetMasterAddress(), msg.GetData(), msg.GetSize() );
-}
-
-/*
-==================
 idAsyncClient::HandleDownloads
 ==================
 */
 void idAsyncClient::HandleDownloads( void ) {
 
-	if ( updateState == UPDATE_SENT && clientTime > updateSentTime + 2000 ) {
-		// timing out on no reply
-		updateState = UPDATE_DONE;
-		if ( showUpdateMessage ) {
-			session->MessageBox( MSG_OK, common->GetLanguageDict()->GetString ( "#str_04839" ), common->GetLanguageDict()->GetString ( "#str_04837" ), true );
-			showUpdateMessage = false;
-		}
-		common->DPrintf( "No update available\n" );
-	} else if ( backgroundDownload.completed ) {
+	if ( backgroundDownload.completed ) {
 		// only enter these if the download slot is free
-		if ( updateState == UPDATE_READY ) {
-			//
-			if ( session->MessageBox( MSG_YESNO, updateMSG, common->GetLanguageDict()->GetString ( "#str_04330" ), true, "yes" )[0] ) {
-				if ( !updateDirectDownload ) {
-					sys->OpenURL( updateURL, true );
-					updateState = UPDATE_DONE;
-				} else {
-
-					// we're just creating the file at toplevel inside fs_savepath
-					updateURL.ExtractFileName( updateFile );
-					idFile_Permanent *f = static_cast< idFile_Permanent *>( fileSystem->OpenFileWrite( updateFile ) );
-					dltotal = 0;
-					dlnow = 0;
-
-					backgroundDownload.completed = false;
-					backgroundDownload.opcode = DLTYPE_URL;
-					backgroundDownload.f = f;
-					backgroundDownload.url.status = DL_WAIT;
-					backgroundDownload.url.dlnow = 0;
-					backgroundDownload.url.dltotal = 0;
-					backgroundDownload.url.url = updateURL;
-					fileSystem->BackgroundDownload( &backgroundDownload );
-
-					updateState = UPDATE_DLING;
-					SendVersionDLUpdate( 0 );
-					session->DownloadProgressBox( &backgroundDownload, va( "Downloading %s\n", updateFile.c_str() ) );
-					updateState = UPDATE_DONE;
-					if ( backgroundDownload.url.status == DL_DONE ) {
-						SendVersionDLUpdate( 1 );
-						idStr fullPath = f->GetFullPath();
-						fileSystem->CloseFile( f );
-						if ( session->MessageBox( MSG_YESNO, common->GetLanguageDict()->GetString ( "#str_04331" ), common->GetLanguageDict()->GetString ( "#str_04332" ), true, "yes" )[0] ) {
-							if ( updateMime == DL_FILE_EXEC ) {
-								sys->StartProcess( fullPath, true );
-							} else {
-								sys->OpenURL( va( "file://%s", fullPath.c_str() ), true );
-							}
-						} else {
-							session->MessageBox( MSG_OK, va( common->GetLanguageDict()->GetString ( "#str_04333" ), fullPath.c_str() ), common->GetLanguageDict()->GetString ( "#str_04334" ), true );
-						}
-					} else {
-						if ( backgroundDownload.url.dlerror[ 0 ] ) {
-							common->Warning( "update download failed. curl error: %s", backgroundDownload.url.dlerror );
-						}
-						SendVersionDLUpdate( 2 );
-						idStr name = f->GetName();
-						fileSystem->CloseFile( f );
-						fileSystem->RemoveFile( name );
-						session->MessageBox( MSG_OK, common->GetLanguageDict()->GetString ( "#str_04335" ), common->GetLanguageDict()->GetString ( "#str_04336" ), true );
-						if ( updateFallback.Length() ) {
-							sys->OpenURL( updateFallback.c_str(), true );
-						} else {
-							common->Printf( "no fallback URL\n" );
-						}
-					}
-				}
-			} else {
-				updateState = UPDATE_DONE;
-			}
-		} else if ( dlList.Num() ) {
+		if ( dlList.Num() ) {
 
 			int numPaks = dlList.Num();
 			int pakCount = 1;
@@ -2161,8 +2130,12 @@ idAsyncClient::CheckTimeout
 */
 bool idAsyncClient::CheckTimeout( void ) {
 	if ( lastPacketTime > 0 && ( lastPacketTime + idAsyncNetwork::clientServerTimeout.GetInteger()*1000 < clientTime ) ) {
-		session->StopBox();
-		session->MessageBox( MSG_OK, common->GetLanguageDict()->GetString ( "#str_04328" ), common->GetLanguageDict()->GetString ( "#str_04329" ), true );
+		if ( GameUsesMessageBox() ) {
+			game->MessageBox( GAME_MSGBOX_OK, "game/errors/timedout", "game/errors/lostconnection", NULL );
+		} else {
+			session->StopBox();
+			session->MessageBox( MSG_OK, common->GetLanguageDict()->GetString ( "#str_04328" ), common->GetLanguageDict()->GetString ( "#str_04329" ), true );
+		}
 		cmdSystem->BufferCommandText( CMD_EXEC_NOW, "disconnect" );
 		return true;
 	}

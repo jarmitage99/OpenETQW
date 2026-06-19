@@ -47,6 +47,7 @@ idCVar				idAsyncNetwork::serverDedicated( "net_serverDedicated", "1", CVAR_SERV
 idCVar				idAsyncNetwork::serverDedicated( "net_serverDedicated", "0", CVAR_SERVERINFO | CVAR_SYSTEM | CVAR_INTEGER | CVAR_NOCHEAT, "1 = text console dedicated server, 2 = graphical dedicated server", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 #endif
 idCVar				idAsyncNetwork::serverSnapshotDelay( "net_serverSnapshotDelay", "50", CVAR_SYSTEM | CVAR_INTEGER | CVAR_NOCHEAT, "delay between snapshots in milliseconds" );
+idCVar				idAsyncNetwork::serverBalanceSnapshotTimes( "net_serverBalanceSnapshotTimes", "1", CVAR_SYSTEM | CVAR_BOOL | CVAR_NOCHEAT, "balance snapshot times for a good repartition over game frames" );
 idCVar				idAsyncNetwork::serverMaxClientRate( "net_serverMaxClientRate", "16000", CVAR_SYSTEM | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NOCHEAT, "maximum rate to a client in bytes/sec" );
 idCVar				idAsyncNetwork::clientMaxRate( "net_clientMaxRate", "16000", CVAR_SYSTEM | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NOCHEAT, "maximum rate requested by client from server in bytes/sec" );
 idCVar				idAsyncNetwork::serverMaxUsercmdRelay( "net_serverMaxUsercmdRelay", "5", CVAR_SYSTEM | CVAR_INTEGER | CVAR_NOCHEAT, "maximum number of usercmds from other clients the server relays to a client", 1, MAX_USERCMD_RELAY, idCmdSystem::ArgCompletion_Integer<1,MAX_USERCMD_RELAY> );
@@ -60,7 +61,7 @@ idCVar				idAsyncNetwork::clientMaxPrediction( "net_clientMaxPrediction", "1000"
 idCVar				idAsyncNetwork::clientUsercmdBackup( "net_clientUsercmdBackup", "5", CVAR_SYSTEM | CVAR_INTEGER | CVAR_NOCHEAT, "number of usercmds to resend" );
 idCVar				idAsyncNetwork::clientRemoteConsoleAddress( "net_clientRemoteConsoleAddress", "localhost", CVAR_SYSTEM | CVAR_NOCHEAT, "remote console address" );
 idCVar				idAsyncNetwork::clientRemoteConsolePassword( "net_clientRemoteConsolePassword", "", CVAR_SYSTEM | CVAR_NOCHEAT, "remote console password" );
-idCVar				idAsyncNetwork::master0( "net_master0", IDNET_HOST ":" IDNET_MASTER_PORT, CVAR_SYSTEM | CVAR_ROM, "idnet master server address" );
+idCVar				idAsyncNetwork::master0( "net_master0", "", CVAR_SYSTEM | CVAR_ROM, "idnet master server address" );
 idCVar				idAsyncNetwork::master1( "net_master1", "", CVAR_SYSTEM | CVAR_ARCHIVE, "1st master server address" );
 idCVar				idAsyncNetwork::master2( "net_master2", "", CVAR_SYSTEM | CVAR_ARCHIVE, "2nd master server address" );
 idCVar				idAsyncNetwork::master3( "net_master3", "", CVAR_SYSTEM | CVAR_ARCHIVE, "3rd master server address" );
@@ -107,7 +108,6 @@ void idAsyncNetwork::Init( void ) {
 	cmdSystem->AddCommand( "rcon", RemoteConsole_f, CMD_FL_SYSTEM, "sends remote console command to server" );
 	cmdSystem->AddCommand( "heartbeat", Heartbeat_f, CMD_FL_SYSTEM, "send a heartbeat to the the master servers" );
 	cmdSystem->AddCommand( "kick", Kick_f, CMD_FL_SYSTEM, "kick a client by connection number" );
-	cmdSystem->AddCommand( "checkNewVersion", CheckNewVersion_f, CMD_FL_SYSTEM, "check if a new version of the game is available" );
 	cmdSystem->AddCommand( "updateUI", UpdateUI_f, CMD_FL_SYSTEM, "internal - cause a sync down of game-modified userinfo" );
 }
 
@@ -197,6 +197,10 @@ void idAsyncNetwork::WriteUserCmdDelta( idBitMsg &msg, const usercmd_t &cmd, con
 		msg.WriteDeltaShort( base->angles[0], cmd.angles[0] );
 		msg.WriteDeltaShort( base->angles[1], cmd.angles[1] );
 		msg.WriteDeltaShort( base->angles[2], cmd.angles[2] );
+		msg.WriteBits( ( cmd.flags & UCF_MODESWITCH ) ? 1 : 0, 1 );
+		msg.WriteBits( ( cmd.flags & UCF_SPRINT ) ? 1 : 0, 1 );
+		msg.WriteBits( ( cmd.flags & UCF_ACTIVATE ) ? 1 : 0, 1 );
+		msg.WriteBits( ( cmd.flags & UCF_TOPHAT ) ? 1 : 0, 1 );
 		return;
 	}
 
@@ -210,6 +214,10 @@ void idAsyncNetwork::WriteUserCmdDelta( idBitMsg &msg, const usercmd_t &cmd, con
 	msg.WriteShort( cmd.angles[0] );
 	msg.WriteShort( cmd.angles[1] );
 	msg.WriteShort( cmd.angles[2] );
+	msg.WriteBits( ( cmd.flags & UCF_MODESWITCH ) ? 1 : 0, 1 );
+	msg.WriteBits( ( cmd.flags & UCF_SPRINT ) ? 1 : 0, 1 );
+	msg.WriteBits( ( cmd.flags & UCF_ACTIVATE ) ? 1 : 0, 1 );
+	msg.WriteBits( ( cmd.flags & UCF_TOPHAT ) ? 1 : 0, 1 );
 }
 
 /*
@@ -231,6 +239,10 @@ void idAsyncNetwork::ReadUserCmdDelta( const idBitMsg &msg, usercmd_t &cmd, cons
 		cmd.angles[0] = msg.ReadDeltaShort( base->angles[0] );
 		cmd.angles[1] = msg.ReadDeltaShort( base->angles[1] );
 		cmd.angles[2] = msg.ReadDeltaShort( base->angles[2] );
+		cmd.flags = msg.ReadBits( 1 ) ? UCF_MODESWITCH : 0;
+		cmd.flags |= msg.ReadBits( 1 ) ? UCF_SPRINT : 0;
+		cmd.flags |= msg.ReadBits( 1 ) ? UCF_ACTIVATE : 0;
+		cmd.flags |= msg.ReadBits( 1 ) ? UCF_TOPHAT : 0;
 		return;
 	}
 
@@ -244,6 +256,10 @@ void idAsyncNetwork::ReadUserCmdDelta( const idBitMsg &msg, usercmd_t &cmd, cons
 	cmd.angles[0] = msg.ReadShort();
 	cmd.angles[1] = msg.ReadShort();
 	cmd.angles[2] = msg.ReadShort();
+	cmd.flags = msg.ReadBits( 1 ) ? UCF_MODESWITCH : 0;
+	cmd.flags |= msg.ReadBits( 1 ) ? UCF_SPRINT : 0;
+	cmd.flags |= msg.ReadBits( 1 ) ? UCF_ACTIVATE : 0;
+	cmd.flags |= msg.ReadBits( 1 ) ? UCF_TOPHAT : 0;
 }
 
 /*
@@ -295,7 +311,11 @@ idAsyncNetwork::SpawnServer_f
 void idAsyncNetwork::SpawnServer_f( const idCmdArgs &args ) {
 
 	if(args.Argc() > 1) {
-		cvarSystem->SetCVarString("si_map", args.Argv(1));
+		idStr map = args.Argv(1);
+		if ( idStr::Icmpn( map, "maps/", 5 ) == 0 ) {
+			map = map.Right( map.Length() - 5 );
+		}
+		cvarSystem->SetCVarString("si_map", map);
 	}
 
 	// don't let a server spawn with singleplayer game type - it will crash
@@ -447,15 +467,6 @@ idAsyncNetwork::GetNETServers
 */
 void idAsyncNetwork::GetNETServers( ) {
 	client.GetNETServers();
-}
-
-/*
-==================
-idAsyncNetwork::CheckNewVersion_f
-==================
-*/
-void idAsyncNetwork::CheckNewVersion_f( const idCmdArgs &args ) {
-	client.SendVersionCheck();
 }
 
 /*

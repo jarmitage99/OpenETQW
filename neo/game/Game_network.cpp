@@ -36,6 +36,15 @@ If you have questions concerning this license or the applicable additional terms
 #include "Player.h"
 
 #include "Game_local.h"
+#include "etqw/EtqwEntities.h"
+#include "etqw/EtqwAor.h"
+#include "etqw/EtqwRules.h"
+#include "etqw/EtqwVehicle.h"
+#include "etqw/ui/UiMain.h"
+
+static const int ETQW_BROADCAST_RESERVE = 4096;
+static const int ETQW_DEFERRED_SHORT_GAP = 16;
+static const int ETQW_DEFERRED_SHORT_BITS = 4;
 
 /*
 ===============================================================================
@@ -58,7 +67,7 @@ idCVar net_clientShowSnapshotRadius( "net_clientShowSnapshotRadius", "128", CVAR
 idCVar net_clientSmoothing( "net_clientSmoothing", "0.8", CVAR_GAME | CVAR_FLOAT, "smooth other clients angles and position.", 0.0f, 0.95f );
 idCVar net_clientSelfSmoothing( "net_clientSelfSmoothing", "0.6", CVAR_GAME | CVAR_FLOAT, "smooth self position if network causes prediction error.", 0.0f, 0.95f );
 idCVar net_clientMaxPrediction( "net_clientMaxPrediction", "1000", CVAR_SYSTEM | CVAR_INTEGER | CVAR_NOCHEAT, "maximum number of milliseconds a client can predict ahead of server." );
-idCVar net_clientLagOMeter( "net_clientLagOMeter", "1", CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT | CVAR_ARCHIVE, "draw prediction graph" );
+idCVar net_clientLagOMeter( "net_clientLagOMeter", "0", CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT | CVAR_ARCHIVE, "draw prediction graph" );
 
 /*
 ================
@@ -81,7 +90,7 @@ void idGameLocal::InitAsyncNetwork( void ) {
 	eventQueue.Init();
 	savedEventQueue.Init();
 
-	entityDefBits = -( idMath::BitsForInteger( declManager->GetNumDecls( DECL_ENTITYDEF ) ) + 1 );
+	entityDefBits = -( idMath::BitsForInteger( Max( declManager->GetNumDecls( DECL_ENTITYDEF ), 8192 ) ) + 1 );
 	localClientNum = 0; // on a listen server SetLocalUser will set this right
 	realClientTime = 0;
 	isNewFrame = true;
@@ -121,29 +130,21 @@ idGameLocal::InitClientDeclRemap
 ================
 */
 void idGameLocal::InitClientDeclRemap( int clientNum ) {
-	int type, i, num;
+	int type, num;
 
 	for ( type = 0; type < declManager->GetNumDeclTypes(); type++ ) {
 
 		// only implicit materials and sound shaders decls are used
-		if ( type != DECL_MATERIAL && type != DECL_SOUND ) {
+		if ( type != DECL_MATERIAL && type != DECL_SOUND && type != DECL_ENTITYDEF ) {
 			continue;
 		}
 
 		num = declManager->GetNumDecls( (declType_t) type );
+		if ( type == DECL_ENTITYDEF ) {
+			num = Min( num, numStartupEntityDefs );
+		}
 		clientDeclRemap[clientNum][type].Clear();
 		clientDeclRemap[clientNum][type].AssureSize( num, -1 );
-
-		// pre-initialize the remap with non-implicit decls, all non-implicit decls are always going
-		// to be in order and in sync between server and client because of the decl manager checksum
-		for ( i = 0; i < num; i++ ) {
-			const idDecl *decl = declManager->DeclByIndex( (declType_t) type, i, false );
-			if ( decl->IsImplicit() ) {
-				// once the first implicit decl is found all remaining decls are considered implicit as well
-				break;
-			}
-			clientDeclRemap[clientNum][type][i] = i;
-		}
 	}
 }
 
@@ -152,12 +153,17 @@ void idGameLocal::InitClientDeclRemap( int clientNum ) {
 idGameLocal::ServerSendDeclRemapToClient
 ================
 */
+bool Etqw_IsBot( int clientNum );
+
 void idGameLocal::ServerSendDeclRemapToClient( int clientNum, declType_t type, int index ) {
 	idBitMsg	outMsg;
 	byte		msgBuf[MAX_GAME_MESSAGE_SIZE];
 
 	// if no client connected for this spot
 	if ( entities[clientNum] == NULL ) {
+		return;
+	}
+	if ( clientNum == localClientNum || Etqw_IsBot( clientNum ) ) {
 		return;
 	}
 	// increase size of list if required
@@ -196,7 +202,11 @@ idGameLocal::ServerRemapDecl
 int idGameLocal::ServerRemapDecl( int clientNum, declType_t type, int index ) {
 
 	// only implicit materials and sound shaders decls are used
-	if ( type != DECL_MATERIAL && type != DECL_SOUND ) {
+	if ( type != DECL_MATERIAL && type != DECL_SOUND && type != DECL_ENTITYDEF ) {
+		return index;
+	}
+
+	if ( index < 0 ) {
 		return index;
 	}
 
@@ -218,13 +228,17 @@ idGameLocal::ClientRemapDecl
 int idGameLocal::ClientRemapDecl( declType_t type, int index ) {
 
 	// only implicit materials and sound shaders decls are used
-	if ( type != DECL_MATERIAL && type != DECL_SOUND ) {
+	if ( type != DECL_MATERIAL && type != DECL_SOUND && type != DECL_ENTITYDEF ) {
 		return index;
 	}
 
 	// negative indexes are sometimes used for NULL decls
 	if ( index < 0 ) {
 		return index;
+	}
+
+	if ( type == DECL_ENTITYDEF && ( index >= clientDeclRemap[localClientNum][(int)type].Num() || clientDeclRemap[localClientNum][(int)type][index] == -1 ) ) {
+		return -1;
 	}
 
 	// make sure the index is valid
@@ -243,6 +257,9 @@ int idGameLocal::ClientRemapDecl( declType_t type, int index ) {
 	return clientDeclRemap[localClientNum][type][index];
 }
 
+bool Etqw_IsClientBanned( const char* address );
+void Etqw_SetPendingClientAddress( const char* address );
+
 /*
 ================
 idGameLocal::ServerAllowClient
@@ -250,6 +267,12 @@ idGameLocal::ServerAllowClient
 */
 allowReply_t idGameLocal::ServerAllowClient( int numClients, const char *IP, const char *guid, const char *password, char reason[ MAX_STRING_CHARS ] ) {
 	reason[0] = '\0';
+
+	if ( Etqw_IsClientBanned( IP ) ) {
+		idStr::snPrintf( reason, MAX_STRING_CHARS, "#str_07134" );
+		return ALLOW_NO;
+	}
+	Etqw_SetPendingClientAddress( IP );
 
 	if ( serverInfo.GetInt( "si_pure" ) && !mpGame.IsPureReady() ) {
 		idStr::snPrintf( reason, MAX_STRING_CHARS, "#str_07139" );
@@ -288,6 +311,36 @@ allowReply_t idGameLocal::ServerAllowClient( int numClients, const char *IP, con
 	return ALLOW_BADPASS;
 }
 
+void Etqw_VotesServerMessage( int clientNum, int id, const idBitMsg& msg );
+void Etqw_ClientConnected( int clientNum );
+void Etqw_AdminServerMessage( int clientNum, const idBitMsg& msg );
+void Etqw_VotesClientMessage( const idBitMsg& msg );
+void Etqw_VotesClientLeft( int clientNum );
+void Etqw_SendClientTeam( int clientNum, int to );
+void Etqw_TeamServerMessage( int clientNum, const idBitMsg& msg );
+void Etqw_TeamClientMessage( const idBitMsg& msg );
+void Etqw_QuickChatServerMessage( int clientNum, const idBitMsg& msg );
+void Etqw_MenusServerInputMessage( int clientNum, const idBitMsg& msg );
+void Etqw_HudCommandMapServerMessage( int clientNum, const idBitMsg& msg );
+void Etqw_HudActiveTaskServerMessage( int clientNum, const idBitMsg& msg );
+void Etqw_QuickChatClientMessage( const idBitMsg& msg );
+void Etqw_HudObituaryClientMessage( const idBitMsg& msg );
+void Etqw_HudFireteamChatServerMessage( int clientNum, const idBitMsg& msg );
+void Etqw_HudEntityGuiScriptServerMessage( int clientNum, const idBitMsg& msg, bool network );
+void Etqw_FireTeamServerMessage( int clientNum, const idBitMsg& msg );
+void Etqw_FireTeamClientMessage( const idBitMsg& msg );
+void Etqw_FireTeamsSendState( int clientNum );
+void Etqw_TasksSendState( int clientNum );
+void Etqw_TasksClientMessage( const idBitMsg& msg );
+void Etqw_EndGameStatsSendState( int clientNum );
+void Etqw_EndGameStatsClientMessage( const idBitMsg& msg );
+void Etqw_SpawnPointClientMessage( const idBitMsg& msg );
+void Etqw_SpawnPointServerMessage( int clientNum, const idBitMsg& msg );
+void Etqw_LifeStatClientMessage( const idBitMsg& msg );
+void Etqw_RulesClientLeft( int clientNum );
+void Etqw_VehicleClientLeft( int clientNum );
+void Etqw_ScriptClientThink( void );
+
 /*
 ================
 idGameLocal::ServerClientConnect
@@ -300,6 +353,7 @@ void idGameLocal::ServerClientConnect( int clientNum, const char *guid ) {
 		delete entities[ clientNum ];
 	}
 	userInfo[ clientNum ].Clear();
+	Etqw_ClientConnected( clientNum );
 	mpGame.ServerClientConnect( clientNum );
 	Printf( "client %d connected.\n", clientNum );
 }
@@ -327,6 +381,7 @@ void idGameLocal::ServerClientBegin( int clientNum ) {
 	if ( clientNum == localClientNum ) {
 		mpGame.EnterGame( clientNum );
 	}
+	Etqw_SendClientTeam( clientNum, -1 );
 
 	// send message to spawn the player at the clients
 	outMsg.Init( msgBuf, sizeof( msgBuf ) );
@@ -336,6 +391,8 @@ void idGameLocal::ServerClientBegin( int clientNum ) {
 	outMsg.WriteInt( spawnIds[ clientNum ] );
 	networkSystem->ServerSendReliableMessage( -1, outMsg );
 }
+
+void Etqw_FireTeamsPlayerLeft( int clientNum );
 
 /*
 ================
@@ -366,6 +423,12 @@ void idGameLocal::ServerClientDisconnect( int clientNum ) {
 
 	// clear the client PVS
 	memset( clientPVS[ clientNum ], 0, sizeof( clientPVS[ clientNum ] ) );
+	Etqw_AorClearClient( clientNum );
+
+	Etqw_FireTeamsPlayerLeft( clientNum );
+	Etqw_VotesClientLeft( clientNum );
+	Etqw_RulesClientLeft( clientNum );
+	Etqw_VehicleClientLeft( clientNum );
 
 	// delete the player entity
 	delete entities[ clientNum ];
@@ -398,7 +461,12 @@ void idGameLocal::ServerWriteInitialReliableMessages( int clientNum ) {
 		outMsg.WriteByte( i );
 		outMsg.WriteInt( spawnIds[ i ] );
 		networkSystem->ServerSendReliableMessage( clientNum, outMsg );
+		Etqw_SendClientTeam( i, clientNum );
 	}
+	Etqw_FireTeamsSendState( clientNum );
+	Etqw_TasksSendState( clientNum );
+	Etqw_EndGameStatsSendState( clientNum );
+	Etqw_RulesSendState( clientNum );
 
 	// send all saved events
 	for ( event = savedEventQueue.Start(); event; event = event->next ) {
@@ -500,6 +568,11 @@ bool idGameLocal::ApplySnapshot( int clientNum, int sequence ) {
 				}
 				clientEntityStates[clientNum][state->entityNumber] = state;
 			}
+			for ( int i = 0; i < MAX_GENTITIES; i++ ) {
+				if ( snapshot->aorUpdated[ i >> 5 ] & ( 1 << ( i & 31 ) ) ) {
+					Etqw_AorMark( clientNum, i, snapshot->time );
+				}
+			}
 			memcpy( clientPVS[clientNum], snapshot->pvs, sizeof( snapshot->pvs ) );
 			if ( lastSnapshot ) {
 				lastSnapshot->next = nextSnapshot;
@@ -529,6 +602,8 @@ void idGameLocal::WriteGameStateToSnapshot( idBitMsgDelta &msg ) const {
 	}
 
 	mpGame.WriteToSnapshot( msg );
+	Etqw_WriteTeamsToSnapshot( msg );
+	Etqw_WriteRulesToSnapshot( msg );
 }
 
 /*
@@ -544,6 +619,8 @@ void idGameLocal::ReadGameStateFromSnapshot( const idBitMsgDelta &msg ) {
 	}
 
 	mpGame.ReadFromSnapshot( msg );
+	Etqw_ReadTeamsFromSnapshot( msg );
+	Etqw_ReadRulesFromSnapshot( msg );
 }
 
 /*
@@ -583,6 +660,11 @@ void idGameLocal::ServerWriteSnapshot( int clientNum, int sequence, idBitMsg &ms
 	snapshot->next = clientSnapshots[clientNum];
 	clientSnapshots[clientNum] = snapshot;
 	memset( snapshot->pvs, 0, sizeof( snapshot->pvs ) );
+	memset( snapshot->aorUpdated, 0, sizeof( snapshot->aorUpdated ) );
+	snapshot->time = time;
+	Etqw_AorSetClient( spectated );
+	idList<int> deferred;
+	int written = 0;
 
 	// get PVS for this player
 	// don't use PVSAreas for networking - PVSAreas depends on animations (and md5 bounds), which are not synchronized
@@ -599,8 +681,11 @@ void idGameLocal::ServerWriteSnapshot( int clientNum, int sequence, idBitMsg &ms
 	for( ent = spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() ) {
 
 		// if the entity is not in the player PVS
-		if ( !ent->PhysicsTeamInPVS( pvsHandle ) && ent->entityNumber != clientNum ) {
-			continue;
+		const bool inPVS = ent->PhysicsTeamInPVS( pvsHandle ) || ent->entityNumber == clientNum;
+		if ( !inPVS ) {
+			if ( !ent->IsType( etqwScriptEntity::Type ) || msg.GetRemainingSpace() < ETQW_BROADCAST_RESERVE ) {
+				continue;
+			}
 		}
 
 		// add the entity to the snapshot pvs
@@ -609,6 +694,11 @@ void idGameLocal::ServerWriteSnapshot( int clientNum, int sequence, idBitMsg &ms
 		// if that entity is not marked for network synchronization
 		if ( !ent->fl.networkSync ) {
 			continue;
+		}
+
+		const bool update = Etqw_AorCheckEntity( clientNum, ent, inPVS );
+		if ( update ) {
+			snapshot->aorUpdated[ ent->entityNumber >> 5 ] |= 1 << ( ent->entityNumber & 31 );
 		}
 
 		// save the write state to which we can revert when the entity didn't change at all
@@ -638,7 +728,12 @@ void idGameLocal::ServerWriteSnapshot( int clientNum, int sequence, idBitMsg &ms
 		if ( !deltaMsg.HasChanged() ) {
 			msg.RestoreWriteState( msgSize, msgWriteBit );
 			entityStateAllocator.Free( newBase );
+		} else if ( !update ) {
+			msg.RestoreWriteState( msgSize, msgWriteBit );
+			entityStateAllocator.Free( newBase );
+			deferred.Append( ent->entityNumber );
 		} else {
+			written++;
 			newBase->next = snapshot->firstEntityState;
 			snapshot->firstEntityState = newBase;
 
@@ -649,6 +744,22 @@ void idGameLocal::ServerWriteSnapshot( int clientNum, int sequence, idBitMsg &ms
 	}
 
 	msg.WriteBits( ENTITYNUM_NONE, GENTITYNUM_BITS );
+
+	deferred.Sort();
+	msg.WriteBits( deferred.Num(), GENTITYNUM_BITS );
+	for ( i = 0; i < deferred.Num(); i++ ) {
+		const int gap = deferred[ i ] - ( i > 0 ? deferred[ i - 1 ] + 1 : 0 );
+		if ( gap < ETQW_DEFERRED_SHORT_GAP ) {
+			msg.WriteBits( 0, 1 );
+			msg.WriteBits( gap, ETQW_DEFERRED_SHORT_BITS );
+		} else {
+			msg.WriteBits( 1, 1 );
+			msg.WriteBits( gap, GENTITYNUM_BITS );
+		}
+	}
+	if ( cvarSystem->GetCVarInteger( "net_verbose" ) == 2 ) {
+		common->Printf( "snapshot entities to client %d: %d written, %d deferred\n", clientNum, written, deferred.Num() );
+	}
 
 	// write the PVS to the snapshot
 #if ASYNC_WRITE_PVS
@@ -689,6 +800,11 @@ void idGameLocal::ServerWriteSnapshot( int clientNum, int sequence, idBitMsg &ms
 
 	// copy the client PVS string
 	memcpy( clientInPVS, snapshot->pvs, ( numPVSClients + 7 ) >> 3 );
+	for ( i = 0; i < numPVSClients && i < MAX_CLIENTS; i++ ) {
+		if ( i != clientNum && entities[ i ] != NULL && entities[ i ]->IsType( idPlayer::Type ) && !Etqw_AorRelayUserCmds( static_cast< idPlayer * >( entities[ i ] ) ) ) {
+			clientInPVS[ i >> 3 ] &= ~( 1 << ( i & 7 ) );
+		}
+	}
 	LittleRevBytes( clientInPVS, sizeof( int ), sizeof( clientInPVS ) / sizeof ( int ) );
 }
 
@@ -774,12 +890,16 @@ void idGameLocal::ServerSendChatMessage( int to, const char *name, const char *t
 	outMsg.Init( msgBuf, sizeof( msgBuf ) );
 	outMsg.BeginWriting();
 	outMsg.WriteByte( GAME_RELIABLE_MESSAGE_CHAT );
+	idStr uiLine = va( "%s: %s", name, text );
 	outMsg.WriteString( name );
 	outMsg.WriteString( text, -1, false );
+	outMsg.WriteByte( UI_CHAT_MODE_SAY );
+	outMsg.WriteString( uiLine, -1, false );
 	networkSystem->ServerSendReliableMessage( to, outMsg );
 
 	if ( to == -1 || to == localClientNum ) {
 		mpGame.AddChatLine( "%s^0: %s\n", name, text );
+		UI_AddChatLine( UI_CHAT_MODE_SAY, uiLine.c_str() );
 	}
 }
 
@@ -826,6 +946,55 @@ void idGameLocal::ServerProcessReliableMessage( int clientNum, const idBitMsg &m
 		case GAME_RELIABLE_MESSAGE_CASTVOTE: {
 			bool vote = ( msg.ReadByte() != 0 );
 			mpGame.CastVote( clientNum, vote );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_VOTE:
+		case GAME_RELIABLE_MESSAGE_ETQW_CALLVOTE: {
+			Etqw_VotesServerMessage( clientNum, id, msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_TEAM: {
+			Etqw_TeamServerMessage( clientNum, msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_ADMIN: {
+			Etqw_AdminServerMessage( clientNum, msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_QUICKCHAT: {
+			Etqw_QuickChatServerMessage( clientNum, msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_MENUINPUT: {
+			Etqw_MenusServerInputMessage( clientNum, msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_CMCLICK: {
+			Etqw_HudCommandMapServerMessage( clientNum, msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_GUISCRIPT: {
+			Etqw_HudEntityGuiScriptServerMessage( clientNum, msg, false );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_NETWORKCOMMAND: {
+			Etqw_HudEntityGuiScriptServerMessage( clientNum, msg, true );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_ACTIVETASK: {
+			Etqw_HudActiveTaskServerMessage( clientNum, msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_FIRETEAMCHAT: {
+			Etqw_HudFireteamChatServerMessage( clientNum, msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_FIRETEAM: {
+			Etqw_FireTeamServerMessage( clientNum, msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_SPAWNPOINT: {
+			Etqw_SpawnPointServerMessage( clientNum, msg );
 			break;
 		}
 #if 0
@@ -974,6 +1143,7 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 	int				spawnId;
 	int				numSourceAreas, sourceAreas[ idEntity::MAX_PVS_AREAS ];
 	idWeapon		*weap;
+	int				entityNum;
 
 	if ( net_clientLagOMeter.GetBool() && renderSystem ) {
 		UpdateLagometer( aheadOfServer, dupeUsercmds );
@@ -1044,7 +1214,7 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 		ent = entities[i];
 
 		// if there is no entity or an entity of the wrong type
-		if ( !ent || ent->GetType()->typeNum != typeNum || ent->entityDefNumber != entityDefNumber || spawnId != spawnIds[ i ] ) {
+		if ( !ent || ent->GetType()->typeNum != typeNum || ( i >= MAX_CLIENTS && ent->entityDefNumber != entityDefNumber ) || spawnId != spawnIds[ i ] ) {
 
 			if ( i < MAX_CLIENTS && ent ) {
 				// SPAWN_PLAYER should be taking care of spawning the entity with the right spawnId
@@ -1099,6 +1269,14 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 			}
 		}
 #endif
+	}
+
+	const int numDeferred = msg.ReadBits( GENTITYNUM_BITS );
+	for ( i = 0, entityNum = -1; i < numDeferred; i++ ) {
+		entityNum += 1 + ( msg.ReadBits( 1 ) ? msg.ReadBits( GENTITYNUM_BITS ) : msg.ReadBits( ETQW_DEFERRED_SHORT_BITS ) );
+		if ( entityNum >= 0 && entityNum < MAX_GENTITIES && entities[ entityNum ] != NULL ) {
+			Etqw_AorSetDeferred( entities[ entityNum ], sequence );
+		}
 	}
 
 	player = static_cast<idPlayer *>( entities[clientNum] );
@@ -1178,6 +1356,10 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 		ent->snapshotSequence = sequence;
 		ent->snapshotBits = 0;
 
+		if ( Etqw_AorDeferred( ent ) ) {
+			continue;
+		}
+
 		base = clientEntityStates[clientNum][ent->entityNumber];
 		if ( !base ) {
 			// entity has probably fl.networkSync set to false
@@ -1190,12 +1372,12 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 
 		spawnId = deltaMsg.ReadBits( 32 - GENTITYNUM_BITS );
 		typeNum = deltaMsg.ReadBits( idClass::GetTypeNumBits() );
-		entityDefNumber = deltaMsg.ReadBits( entityDefBits );
+		entityDefNumber = ClientRemapDecl( DECL_ENTITYDEF, deltaMsg.ReadBits( entityDefBits ) );
 
 		typeInfo = idClass::GetType( typeNum );
 
 		// if the entity is not the right type
-		if ( !typeInfo || ent->GetType()->typeNum != typeNum || ent->entityDefNumber != entityDefNumber ) {
+		if ( !typeInfo || ent->GetType()->typeNum != typeNum || ( ent->entityNumber >= MAX_CLIENTS && ent->entityDefNumber != entityDefNumber ) ) {
 			// should never happen - it does though. with != entityDefNumber only?
 			common->DWarning( "entity '%s' is not the right type %p 0x%d 0x%x 0x%x 0x%x", ent->GetName(), typeInfo, ent->GetType()->typeNum, typeNum, ent->entityDefNumber, entityDefNumber );
 			continue;
@@ -1207,6 +1389,7 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 
 	// free the PVS
 	pvs.FreeCurrentPVS( pvsHandle );
+	Etqw_InterpolateSnapshot( sequence, gameTime );
 
 	// read the game and player state from the snapshot
 	base = clientEntityStates[clientNum][ENTITYNUM_NONE];	// ENTITYNUM_NONE is used for the game and player state
@@ -1232,6 +1415,7 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 		player->ReadPlayerStateFromSnapshot( deltaMsg );
 	}
 	ReadGameStateFromSnapshot( deltaMsg );
+	Etqw_ApplySyncedScriptState();
 
 	// visualize the snapshot
 	ClientShowSnapshot( clientNum );
@@ -1331,6 +1515,7 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 			int client = msg.ReadByte();
 			int spawnId = msg.ReadInt();
 			if ( !entities[ client ] ) {
+				spawnCount = spawnId;
 				SpawnPlayer( client );
 				entities[ client ]->FreeModelDef();
 			}
@@ -1352,9 +1537,13 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 		case GAME_RELIABLE_MESSAGE_TCHAT: { // (client should never get a TCHAT though)
 			char name[128];
 			char text[128];
+			char uiLine[ MAX_STRING_CHARS ];
 			msg.ReadString( name, sizeof( name ) );
 			msg.ReadString( text, sizeof( text ) );
+			int uiMode = msg.ReadByte();
+			msg.ReadString( uiLine, sizeof( uiLine ) );
 			mpGame.AddChatLine( "%s^0: %s\n", name, text );
+			UI_AddChatLine( uiMode, uiLine );
 			break;
 		}
 		case GAME_RELIABLE_MESSAGE_SOUND_EVENT: {
@@ -1456,6 +1645,46 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 			mpGame.ClientReadWarmupTime( msg );
 			break;
 		}
+		case GAME_RELIABLE_MESSAGE_ETQW_VOTE: {
+			Etqw_VotesClientMessage( msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_PLAYERSTATE: {
+			Etqw_TeamClientMessage( msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_QUICKCHAT: {
+			Etqw_QuickChatClientMessage( msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_OBITUARY: {
+			Etqw_HudObituaryClientMessage( msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_FIRETEAM: {
+			Etqw_FireTeamClientMessage( msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_TASK: {
+			Etqw_TasksClientMessage( msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_ENDGAMESTATS: {
+			Etqw_EndGameStatsClientMessage( msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_SPAWNPOINT: {
+			Etqw_SpawnPointClientMessage( msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_LIFESTAT: {
+			Etqw_LifeStatClientMessage( msg );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_ETQW_NETWORKEVENT: {
+			Etqw_NetworkEventClientMessage( msg );
+			break;
+		}
 		default: {
 			Error( "Unknown server->client reliable message: %d", id );
 			break;
@@ -1516,8 +1745,13 @@ gameReturn_t idGameLocal::ClientPrediction( int clientNum, const usercmd_t *clie
 
 	// show any debug info for this frame
 	if ( isNewFrame ) {
+		Etqw_ScriptClientThink();
+		Etqw_ClientDebrisThink();
 		RunDebugInfo();
 		D_DrawDebugLines();
+		Etqw_InterpolateSample();
+	} else if ( time == realClientTime ) {
+		Etqw_InterpolateCorrected();
 	}
 
 	if ( sessionCommand.Length() ) {

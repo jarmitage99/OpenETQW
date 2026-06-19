@@ -64,14 +64,6 @@ typedef enum {
 	AUTHKEY_BAD_MSG
 } authBadKeyStatus_t;
 
-typedef enum {
-	UPDATE_NONE,
-	UPDATE_SENT,
-	UPDATE_READY,
-	UPDATE_DLING,
-	UPDATE_DONE
-} clientUpdateState_t;
-
 typedef struct {
 	idStr	url;
 	idStr	filename;
@@ -113,7 +105,6 @@ public:
 	void				RunFrame( void );
 	void				SendReliableGameMessage( const idBitMsg &msg );
 
-	void				SendVersionCheck( bool fromMenu = false );
 	// pass NULL for the keys you don't care to auth for
 	// returns false if internet link doesn't appear to be available
 	bool				SendAuthCheck( const char *cdkey, const char *xpkey );
@@ -134,6 +125,8 @@ private:
 	clientState_t		clientState;				// client state
 	int					clientPrediction;			// how far the client predicts ahead
 	int					clientPredictTime;			// prediction time used to send user commands
+	float				clientDrawPredictTime;
+	float				frameTimeFraction;
 
 	netadr_t			serverAddress;				// IP address of server
 	int					serverId;					// server identification
@@ -162,19 +155,7 @@ private:
 
 	idUserInterface *	guiNetMenu;
 
-	clientUpdateState_t updateState;
-	int					updateSentTime;
-	idStr				updateMSG;
-	idStr				updateURL;
-	bool				updateDirectDownload;
-	idStr				updateFile;
-	dlMime_t			updateMime;
-	idStr				updateFallback;
-	bool				showUpdateMessage;
-
 	backgroundDownload_t	backgroundDownload;
-	int					dltotal;
-	int					dlnow;
 
 	int					lastFrameDelta;
 
@@ -202,7 +183,6 @@ private:
 	void				ProcessPrintMessage( const netadr_t from, const idBitMsg &msg );
 	void				ProcessServersListMessage( const netadr_t from, const idBitMsg &msg );
 	void				ProcessAuthKeyMessage( const netadr_t from, const idBitMsg &msg );
-	void				ProcessVersionMessage( const netadr_t from, const idBitMsg &msg );
 	void				ConnectionlessMessage( const netadr_t from, const idBitMsg &msg );
 	void				ProcessMessage( const netadr_t from, idBitMsg &msg );
 	void				SetupConnection( void );
@@ -211,11 +191,11 @@ private:
 	void				ProcessReliableMessagePure( const idBitMsg &msg );
 	static const char*	HandleGuiCommand( const char *cmd );
 	const char*			HandleGuiCommandInternal( const char *cmd );
-	void				SendVersionDLUpdate( int state );
 	void				HandleDownloads( void );
 	void				Idle( void );
 	int					UpdateTime( int clamp );
-	void				ReadLocalizedServerString( const idBitMsg &msg, char* out, int maxLen );
+	void				RunPrediction( void );
+	void				UpdateDrawFraction( void );
 	bool				CheckTimeout( void );
 	void				ProcessDownloadInfoMessage( const netadr_t from, const idBitMsg &msg );
 	int					GetDownloadRequest( const int checksums[ MAX_PURE_PAKS ], int count );
