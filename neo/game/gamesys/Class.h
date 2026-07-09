@@ -176,6 +176,10 @@ typedef void ( idClass::*classSpawnFunc_t )( void );
 class idSaveGame;
 class idRestoreGame;
 
+namespace etqwScript {
+class idScriptObject;
+}
+
 class idClass {
 public:
 	ABSTRACT_PROTOTYPE( idClass );
@@ -192,6 +196,8 @@ public:
 #endif
 
 	virtual						~idClass();
+
+	virtual etqwScript::idScriptObject*	GetEtqwScriptObject( void ) const { return NULL; }
 
 	void						Spawn( void );
 	void						CallSpawn( void );

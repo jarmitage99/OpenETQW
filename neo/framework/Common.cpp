@@ -34,6 +34,11 @@ If you have questions concerning this license or the applicable additional terms
 #endif
 
 #include "sys/platform.h"
+
+#include <thread>
+#include <mutex>
+#include <vector>
+#include <string>
 #include "idlib/containers/HashTable.h"
 #include "idlib/LangDict.h"
 #include "idlib/MapFile.h"
@@ -53,6 +58,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderer/RenderSystem.h"
 #include "renderer/tr_local.h" // to get swapinterval and refreshrate
 #include "tools/compilers/compiler_public.h"
+#include "tools/ja/ja_common.h"
 #include "tools/compilers/aas/AASFileManager.h"
 #include "tools/edit_public.h"
 
@@ -99,6 +105,9 @@ idCVar com_forceGenericSIMD( "com_forceGenericSIMD", "0", CVAR_BOOL | CVAR_SYSTE
 idCVar com_developer( "developer", "0", CVAR_BOOL|CVAR_SYSTEM|CVAR_NOCHEAT, "developer mode" );
 idCVar com_allowConsole( "com_allowConsole", "0", CVAR_BOOL | CVAR_SYSTEM | CVAR_NOCHEAT, "allow toggling console with the tilde key" );
 idCVar com_speeds( "com_speeds", "0", CVAR_BOOL|CVAR_SYSTEM|CVAR_NOCHEAT, "show engine timings" );
+idCVar com_uncapFPS( "com_uncapFPS", "0", CVAR_BOOL|CVAR_SYSTEM|CVAR_NOCHEAT, "render as fast as possible, the game still runs at 60 Hz (benchmarking)" );
+static void Com_FrameStats_f( const idCmdArgs &args );
+static void Com_FrameStatsSample( void );
 idCVar com_showFPS( "com_showFPS", "0", CVAR_INTEGER|CVAR_SYSTEM|CVAR_ARCHIVE|CVAR_NOCHEAT, "show frames rendered per second" );
 idCVar com_showMemoryUsage( "com_showMemoryUsage", "0", CVAR_BOOL|CVAR_SYSTEM|CVAR_NOCHEAT, "show total and per frame memory usage" );
 idCVar com_showAsyncStats( "com_showAsyncStats", "0", CVAR_BOOL|CVAR_SYSTEM|CVAR_NOCHEAT, "show async network stats" );
@@ -185,6 +194,15 @@ public:
 
 	virtual int					ButtonState( int key );
 	virtual int					KeyState( int key );
+
+	virtual idSoundWorld *		GetMenuSoundWorld( void );
+	virtual const char *		GetKeyBinding( int keyNum );
+	virtual void				SetKeyBinding( int keyNum, const char *binding );
+	virtual bool				IsKeyDown( int keyNum );
+	virtual const char *		KeyNumToString( int keyNum, bool localized );
+	virtual int					StringToKeyNum( const char *name );
+	virtual const char *		GetClipboardText( void );
+	virtual void				SetClipboardText( const char *text );
 
 	// DG: hack to allow adding callbacks and exporting additional functions without breaking the game ABI
 	//     see Common.h for longer explanation...
@@ -422,9 +440,37 @@ idCommonLocal::VPrintf
 A raw string should NEVER be passed as fmt, because of "%f" type crashes.
 ==================
 */
+static std::thread::id			com_mainThreadId;
+static std::mutex				com_threadPrintMutex;
+static std::vector<std::string>	com_threadPrints;
+
+void Com_FlushThreadPrints( void ) {
+	if ( std::this_thread::get_id() != com_mainThreadId ) {
+		return;
+	}
+	std::vector<std::string> prints;
+	{
+		std::lock_guard<std::mutex> lock( com_threadPrintMutex );
+		if ( com_threadPrints.empty() ) {
+			return;
+		}
+		prints.swap( com_threadPrints );
+	}
+	for ( size_t i = 0; i < prints.size(); i++ ) {
+		common->Printf( "%s", prints[i].c_str() );
+	}
+}
+
 void idCommonLocal::VPrintf( const char *fmt, va_list args ) {
 	char		msg[MAX_PRINT_MSG_SIZE];
 	int			timeLength;
+
+	if ( com_mainThreadId != std::thread::id() && std::this_thread::get_id() != com_mainThreadId ) {
+		idStr::vsnPrintf( msg, MAX_PRINT_MSG_SIZE - 1, fmt, args );
+		std::lock_guard<std::mutex> lock( com_threadPrintMutex );
+		com_threadPrints.push_back( msg );
+		return;
+	}
 
 	// if the cvar system is not initialized
 	if ( !cvarSystem->IsInitialized() ) {
@@ -699,6 +745,16 @@ idCommonLocal::Error
 ==================
 */
 void idCommonLocal::Error( const char *fmt, ... ) {
+	if ( com_mainThreadId != std::thread::id() && std::this_thread::get_id() != com_mainThreadId ) {
+		char msg[MAX_PRINT_MSG_SIZE];
+		va_list ap;
+		va_start( ap, fmt );
+		idStr::vsnPrintf( msg, sizeof( msg ), fmt, ap );
+		va_end( ap );
+		Sys_Printf( "error on the render thread: %s\n", msg );
+		abort();
+	}
+
 	va_list		argptr;
 	static int	lastErrorTime;
 	static int	errorCount;
@@ -794,6 +850,16 @@ Dump out of the game to a system dialog
 ==================
 */
 void idCommonLocal::FatalError( const char *fmt, ... ) {
+	if ( com_mainThreadId != std::thread::id() && std::this_thread::get_id() != com_mainThreadId ) {
+		char msg[MAX_PRINT_MSG_SIZE];
+		va_list ap;
+		va_start( ap, fmt );
+		idStr::vsnPrintf( msg, sizeof( msg ), fmt, ap );
+		va_end( ap );
+		Sys_Printf( "error on the render thread: %s\n", msg );
+		abort();
+	}
+
 	va_list		argptr;
 
 	// if we got a recursive error, make it fatal
@@ -1170,6 +1236,44 @@ const char* idCommonLocal::KeysFromBinding( const char *bind ) {
 	return idKeyInput::KeysFromBinding( bind );
 }
 
+idSoundWorld* idCommonLocal::GetMenuSoundWorld( void ) {
+	return sessLocal.menuSoundWorld;
+}
+
+const char* idCommonLocal::GetKeyBinding( int keyNum ) {
+	return idKeyInput::GetBinding( keyNum );
+}
+
+void idCommonLocal::SetKeyBinding( int keyNum, const char *binding ) {
+	idKeyInput::SetBinding( keyNum, binding );
+}
+
+bool idCommonLocal::IsKeyDown( int keyNum ) {
+	return idKeyInput::IsDown( keyNum );
+}
+
+const char* idCommonLocal::KeyNumToString( int keyNum, bool localized ) {
+	return idKeyInput::KeyNumToString( keyNum, localized );
+}
+
+int idCommonLocal::StringToKeyNum( const char *name ) {
+	return idKeyInput::StringToKeyNum( name );
+}
+
+const char* idCommonLocal::GetClipboardText( void ) {
+	static idStr text;
+	char *data = Sys_GetClipboardData();
+	text = data != NULL ? data : "";
+	if ( data != NULL ) {
+		Sys_FreeClipboardData( data );
+	}
+	return text.c_str();
+}
+
+void idCommonLocal::SetClipboardText( const char *text ) {
+	Sys_SetClipboardData( text );
+}
+
 /*
 ===============
 BindingFromKey()
@@ -1465,13 +1569,24 @@ void Com_WriteConfig_f( const idCmdArgs &args ) {
 	commonLocal.WriteConfigToFile( filename );
 }
 
+static void Com_ExecPortPreset( int spec ) {
+	static const char *presets[] = { "port_low", "port_medium", "port_high", "port_ultra" };
+	cmdSystem->BufferCommandText( CMD_EXEC_NOW, va( "exec specs/%s.dat\n", presets[ idMath::ClampInt( 0, 3, spec ) ] ) );
+}
+
 /*
 =================
 Com_SetMachineSpecs_f
 =================
 */
 void Com_SetMachineSpec_f( const idCmdArgs &args ) {
-	commonLocal.SetMachineSpec();
+	int spec = args.Argc() > 1 ? atoi( args.Argv( 1 ) ) : -1;
+	if ( spec < 0 || spec > 3 ) {
+		commonLocal.SetMachineSpec();
+		return;
+	}
+	com_machineSpec.SetInteger( spec );
+	Com_ExecPortPreset( spec );
 }
 
 /*
@@ -1498,15 +1613,18 @@ void Com_ExecMachineSpec_f( const idCmdArgs &args ) {
 		cvarSystem->SetCVarInteger( "image_downSizeBump", 0, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_downSizeSpecularLimit", 64, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_downSizeBumpLimit", 256, CVAR_ARCHIVE );
-		cvarSystem->SetCVarInteger( "image_usePrecompressedTextures", 0, CVAR_ARCHIVE );
+		cvarSystem->SetCVarInteger( "image_usePrecompressedTextures", 1, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_downsize", 0			, CVAR_ARCHIVE );
 		cvarSystem->SetCVarString( "image_filter", "GL_LINEAR_MIPMAP_LINEAR", CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_anisotropy", 8, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_useCompression", 0, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "image_ignoreHighQuality", 0, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "s_maxSoundsPerShader", 0, CVAR_ARCHIVE );
-		if ( !nores ) // DG: added optional "nores" argument
-			cvarSystem->SetCVarInteger( "r_mode", 5, CVAR_ARCHIVE );
+		if ( !nores ) { // DG: added optional "nores" argument
+			cvarSystem->SetCVarInteger( "r_mode", 15, CVAR_ARCHIVE );
+			cvarSystem->SetCVarInteger( "r_fullscreen", 1, CVAR_ARCHIVE );
+			cvarSystem->SetCVarInteger( "r_fullscreenDesktop", 1, CVAR_ARCHIVE );
+		}
 		cvarSystem->SetCVarInteger( "image_useNormalCompression", 0, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "r_multiSamples", 0, CVAR_ARCHIVE );
 		cvarSystem->SetCVarInteger( "r_useSoftParticles", 1, CVAR_ARCHIVE ); // DG: enable soft particles for ultra preset
@@ -1581,6 +1699,8 @@ void Com_ExecMachineSpec_f( const idCmdArgs &args ) {
 	cvarSystem->SetCVarBool( "g_projectileLights", true, CVAR_ARCHIVE );
 	cvarSystem->SetCVarBool( "g_doubleVision", true, CVAR_ARCHIVE );
 	cvarSystem->SetCVarBool( "g_muzzleFlash", true, CVAR_ARCHIVE );
+
+	Com_ExecPortPreset( com_machineSpec.GetInteger() );
 
 #if MACOS_X
 	// On low settings, G4 systems & 64MB FX5200/NV34 Systems should default shadows off
@@ -2379,6 +2499,7 @@ void idCommonLocal::InitCommands( void ) {
 	cmdSystem->AddCommand( "crash", Com_Crash_f, CMD_FL_SYSTEM|CMD_FL_CHEAT, "causes a crash" );
 	cmdSystem->AddCommand( "freeze", Com_Freeze_f, CMD_FL_SYSTEM|CMD_FL_CHEAT, "freezes the game for a number of seconds" );
 	cmdSystem->AddCommand( "quit", Com_Quit_f, CMD_FL_SYSTEM, "quits the game" );
+	cmdSystem->AddCommand( "frameStats", Com_FrameStats_f, CMD_FL_SYSTEM, "frameStats start | stop [label]: distribution of the frame times" );
 	cmdSystem->AddCommand( "exit", Com_Quit_f, CMD_FL_SYSTEM, "exits the game" );
 	cmdSystem->AddCommand( "writeConfig", Com_WriteConfig_f, CMD_FL_SYSTEM, "writes a config file" );
 	cmdSystem->AddCommand( "reloadEngine", Com_ReloadEngine_f, CMD_FL_SYSTEM, "reloads the engine down to including the file system" );
@@ -2396,6 +2517,8 @@ void idCommonLocal::InitCommands( void ) {
 	cmdSystem->AddCommand( "runAASDir", RunAASDir_f, CMD_FL_TOOL, "compiles AAS files for all maps in a folder", idCmdSystem::ArgCompletion_MapName );
 	cmdSystem->AddCommand( "runReach", RunReach_f, CMD_FL_TOOL, "calculates reachability for an AAS file", idCmdSystem::ArgCompletion_MapName );
 	cmdSystem->AddCommand( "roq", RoQFileEncode_f, CMD_FL_TOOL, "encodes a roq file" );
+
+	JA_RegisterCommands();
 #endif
 
 #ifdef ID_ALLOW_TOOLS
@@ -2489,12 +2612,118 @@ void idCommonLocal::InitSIMD( void ) {
 idCommonLocal::Frame
 =================
 */
+static struct {
+	bool			active;
+	double			lastTime;
+	idList<float>	msec;
+	int				segmentStart;
+	int				segmentGame, totalGame;
+	double			segmentStartFront, segmentStartBack, segmentStartWait;
+	double			startFront, startBack, startWait;
+} frameStats;
+
+extern double	r_statFrontMsec, r_statWaitMsec, r_statViews;
+double			R_StatBackMsec( void );
+static double	segmentStartViews;
+static idCVar	com_frameStatsHitch( "com_frameStatsHitch", "0", CVAR_SYSTEM | CVAR_FLOAT, "frameStats: print the frames slower than this many msec (0 = off), with their game, front end, back end and wait times" );
+
+static void Com_FrameStatsSample( void ) {
+	if ( !frameStats.active ) {
+		return;
+	}
+	const double now = Sys_MillisecondsPrecise();
+	static double lastFront, lastBack, lastWait;
+	const double front = r_statFrontMsec, back = R_StatBackMsec(), wait = r_statWaitMsec;
+	if ( frameStats.lastTime > 0.0 ) {
+		const float msec = (float)( now - frameStats.lastTime );
+		frameStats.msec.Append( msec );
+		frameStats.segmentGame += time_gameFrame;
+		frameStats.totalGame += time_gameFrame;
+		if ( com_frameStatsHitch.GetFloat() > 0.0f && msec > com_frameStatsHitch.GetFloat() ) {
+			common->Printf( "HITCH frame %d: %.1f msec, game %d front %.1f back %.1f (the frame before) wait %.1f\n", frameStats.msec.Num(), msec,
+				time_gameFrame, front - lastFront, back - lastBack, wait - lastWait );
+		}
+	}
+	lastFront = front;
+	lastBack = back;
+	lastWait = wait;
+	time_gameFrame = 0;
+	frameStats.lastTime = now;
+}
+
+static int Com_FloatCompare( const float *a, const float *b ) {
+	return *a < *b ? -1 : ( *a > *b ? 1 : 0 );
+}
+
+static void Com_FrameStats_f( const idCmdArgs &args ) {
+	if ( !idStr::Icmp( args.Argv( 1 ), "start" ) ) {
+		frameStats.active = true;
+		frameStats.lastTime = 0.0;
+		frameStats.msec.SetGranularity( 4096 );
+		frameStats.msec.SetNum( 0, false );
+		frameStats.segmentStart = 0;
+		frameStats.segmentGame = frameStats.totalGame = 0;
+		frameStats.segmentStartFront = frameStats.startFront = r_statFrontMsec;
+		frameStats.segmentStartBack = frameStats.startBack = R_StatBackMsec();
+		frameStats.segmentStartWait = frameStats.startWait = r_statWaitMsec;
+		segmentStartViews = r_statViews;
+		return;
+	}
+	if ( !idStr::Icmp( args.Argv( 1 ), "segment" ) ) {
+		const idList<float> &m = frameStats.msec;
+		float total = 0.0f, worst = 0.0f;
+		for ( int i = frameStats.segmentStart; i < m.Num(); i++ ) {
+			total += m[i];
+			worst = Max( worst, m[i] );
+		}
+		const int n = m.Num() - frameStats.segmentStart;
+		if ( n > 0 ) {
+			common->Printf( "FRAMESEG %s: %d frames avg %.2f max %.2f front %.2f back %.2f wait %.2f game %.2f views %.1f\n", args.Args( 2 ), n, total / n, worst,
+				( r_statFrontMsec - frameStats.segmentStartFront ) / n, ( R_StatBackMsec() - frameStats.segmentStartBack ) / n,
+				( r_statWaitMsec - frameStats.segmentStartWait ) / n, (float)frameStats.segmentGame / n,
+				( r_statViews - segmentStartViews ) / n );
+		}
+		frameStats.segmentStart = m.Num();
+		frameStats.segmentGame = 0;
+		frameStats.segmentStartFront = r_statFrontMsec;
+		frameStats.segmentStartBack = R_StatBackMsec();
+		frameStats.segmentStartWait = r_statWaitMsec;
+		segmentStartViews = r_statViews;
+		return;
+	}
+	if ( idStr::Icmp( args.Argv( 1 ), "stop" ) ) {
+		common->Printf( "usage: frameStats start | segment [label] | stop [label]\n" );
+		return;
+	}
+	frameStats.active = false;
+	idList<float> &m = frameStats.msec;
+	if ( !m.Num() ) {
+		common->Printf( "FRAMESTATS %s: no frames\n", args.Argv( 2 ) );
+		return;
+	}
+	double total = 0.0;
+	int slow = 0;
+	for ( int i = 0; i < m.Num(); i++ ) {
+		total += m[i];
+		slow += m[i] > 1000.0f / 60.0f;
+	}
+	m.Sort( Com_FloatCompare );
+	const float avg = (float)( total / m.Num() );
+	common->Printf( "FRAMESTATS %s: %d frames avg %.2f ms (%.0f fps) p50 %.2f p95 %.2f p99 %.2f max %.2f, %.1f%% over 16.7 ms, front %.2f back %.2f wait %.2f game %.2f\n",
+		args.Argv( 2 ), m.Num(), avg, 1000.0f / avg, m[ m.Num() / 2 ], m[ m.Num() * 95 / 100 ], m[ m.Num() * 99 / 100 ], m[ m.Num() - 1 ],
+		100.0f * slow / m.Num(), ( r_statFrontMsec - frameStats.startFront ) / m.Num(), ( R_StatBackMsec() - frameStats.startBack ) / m.Num(),
+		( r_statWaitMsec - frameStats.startWait ) / m.Num(), (float)frameStats.totalGame / m.Num() );
+}
+
 void idCommonLocal::Frame( void ) {
+	Com_FlushThreadPrints();
+
 	D3P_ScopedCPUSample(Common_Frame);
 	try {
 		// DG: update tic number here for ticNumAtStart (used below to decide whether to sleep before next frame)
 		Com_UpdateTicNumber();
 		int ticNumAtStart = com_ticNumber;
+		const double frameStartTime = Sys_MillisecondsPrecise();
 
 		// pump all the events
 		Sys_GenerateEvents();
@@ -2547,6 +2776,8 @@ void idCommonLocal::Frame( void ) {
 			time_gameDraw = 0;
 		}
 
+		Com_FrameStatsSample();
+
 		com_frameNumber++;
 
 		// set idLib frame number for frame based memory dumps
@@ -2569,8 +2800,11 @@ void idCommonLocal::Frame( void ) {
 					nextTicTime = now;
 				} // else a new tic is started anyway (which often means that this frame was too long)
 			}
-			else if ( com_ticNumber == ticNumAtStart ) {
+			else if ( com_ticNumber == ticNumAtStart && !com_uncapFPS.GetBool() && GLimp_GetSwapInterval() == 0 ) {
 				Com_WaitForNextTicStart();
+			} else if ( !com_uncapFPS.GetBool() && GLimp_GetSwapInterval() != 0 ) {
+				const float refresh = GLimp_GetDisplayRefresh();
+				Sys_SleepUntilPrecise( frameStartTime + 500.0 / ( refresh > 0.0f ? refresh : 240.0f ) );
 			}
 			// else the com_ticNumber has already been updated and it's past time to start the next frame
 		}
@@ -2986,6 +3220,8 @@ idCommonLocal::Init
 =================
 */
 void idCommonLocal::Init( int argc, char **argv ) {
+	com_mainThreadId = std::this_thread::get_id();
+
 
 	// in case UINTPTR_MAX isn't defined (or wrong), do a runtime check at startup
 	if ( D3_SIZEOFPTR != sizeof(void*) ) {
@@ -3372,6 +3608,10 @@ idCommonLocal::ShutdownGame
 =================
 */
 void idCommonLocal::ShutdownGame( bool reloading ) {
+
+	if ( game ) {
+		game->PreShutdown();
+	}
 
 	// kill sound first
 	idSoundWorld *sw = soundSystem->GetPlayingSoundWorld();

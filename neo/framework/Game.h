@@ -70,6 +70,12 @@ typedef enum {
 	ALLOW_NO		// core will abort with transmitted message
 } allowReply_t;
 
+enum {
+	GAME_MSGBOX_OK = 0,
+	GAME_MSGBOX_NEED_PASSWORD = 4,
+	GAME_MSGBOX_ABORT = 5
+};
+
 typedef enum {
 	ESC_IGNORE = 0,	// do nothing
 	ESC_MAIN,		// start main menu GUI
@@ -197,6 +203,40 @@ public:
 	virtual bool				DownloadRequest( const char *IP, const char *guid, const char *paks, char urls[ MAX_STRING_CHARS ] ) = 0;
 
 	virtual void				GetMapLoadingGUI( char gui[ MAX_STRING_CHARS ] ) = 0;
+
+	virtual bool				HandleKeyEvent( int key, bool down, const char *binding, bool menuActive ) { return false; }
+
+	virtual bool				HandleCharEvent( int ch, bool menuActive ) { return false; }
+
+	virtual bool				HandleMouseEvent( int dx, int dy, bool menuActive ) { return false; }
+
+	virtual bool				UsesGameMenus( void ) { return false; }
+
+	virtual void				ShowMainMenu( void ) {}
+
+	virtual bool				IsMainMenuActive( void ) { return false; }
+
+	virtual void				DrawMainMenu( void ) {}
+
+	virtual bool				HandleMainMenuEvent( int evType, int evValue, int evValue2 ) { return false; }
+
+	virtual void				ShowLevelLoadScreen( const char *mapName ) {}
+
+
+	virtual void				HideLevelLoadScreen( void ) {}
+
+	virtual void				DrawLoadScreen( void ) {}
+	virtual void				PreShutdown( void ) {}
+
+	virtual void				SetDrawFraction( float fraction ) {}
+
+	virtual void				SetDrawViewAngles( bool valid, const float angles[3] ) {}
+
+	virtual bool				GetSensitivity( float &scaleX, float &scaleY ) { return false; }
+
+	virtual void				MessageBox( int type, const char *title, const char *message, const char *arg ) {}
+
+	virtual void				CloseMessageBox( void ) {}
 };
 
 extern idGame *					game;

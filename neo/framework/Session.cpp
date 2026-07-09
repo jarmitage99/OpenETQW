@@ -126,6 +126,10 @@ static void Session_Map_f( const idCmdArgs &args ) {
 	// handle addon packs through reloadEngine
 	sprintf( string, "maps/%s.map", map.c_str() );
 	ff = fileSystem->FindFile( string, true );
+	if ( ff == FIND_NO ) {
+		sprintf( string, "maps/%s.entities", map.c_str() );
+		ff = fileSystem->FindFile( string, true );
+	}
 	switch ( ff ) {
 	case FIND_NO:
 		common->Printf( "Can't find map %s\n", string.c_str() );
@@ -167,6 +171,10 @@ static void Session_DevMap_f( const idCmdArgs &args ) {
 	// handle addon packs through reloadEngine
 	sprintf( string, "maps/%s.map", map.c_str() );
 	ff = fileSystem->FindFile( string, true );
+	if ( ff == FIND_NO ) {
+		sprintf( string, "maps/%s.entities", map.c_str() );
+		ff = fileSystem->FindFile( string, true );
+	}
 	switch ( ff ) {
 	case FIND_NO:
 		common->Printf( "Can't find map %s\n", string.c_str() );
@@ -778,6 +786,9 @@ Session_Disconnect_f
 static void Session_Disconnect_f( const idCmdArgs &args ) {
 	sessLocal.Stop();
 	sessLocal.StartMenu();
+	if ( game != NULL ) {
+		game->CloseMessageBox();
+	}
 	if ( soundSystem ) {
 		soundSystem->SetMute( false );
 	}
@@ -1608,6 +1619,9 @@ void idSessionLocal::ExecuteMapChange( bool noFadeWipe ) {
 
 	// set the loading gui that we will wipe to
 	LoadLoadingGui( mapString );
+	if ( game != NULL && game->UsesGameMenus() ) {
+		game->ShowLevelLoadScreen( mapString );
+	}
 
 	// cause prints to force screen updates as a pacifier,
 	// and draw the loading gui instead of game draws
@@ -1741,6 +1755,9 @@ void idSessionLocal::ExecuteMapChange( bool noFadeWipe ) {
 
 	// stop drawing the laoding screen
 	insideExecuteMapChange = false;
+	if ( game != NULL && game->UsesGameMenus() ) {
+		game->HideLevelLoadScreen();
+	}
 
 	Sys_SetPhysicalWorkMemory( -1, -1 );
 
@@ -2317,6 +2334,18 @@ bool idSessionLocal::ProcessEvent( const sysEvent_t *event ) {
 		return true;
 	}
 
+	if ( mapSpawned && game && event->evType == SE_KEY && game->HandleKeyEvent( event->evValue, event->evValue2 != 0, idKeyInput::GetBinding( event->evValue ), guiActive != NULL ) ) {
+		return true;
+	}
+
+	if ( mapSpawned && game && event->evType == SE_CHAR && game->HandleCharEvent( event->evValue, guiActive != NULL ) ) {
+		return true;
+	}
+
+	if ( mapSpawned && game && event->evType == SE_MOUSE && game->HandleMouseEvent( event->evValue, event->evValue2, guiActive != NULL ) ) {
+		return true;
+	}
+
 	// menus / etc
 	if ( guiActive ) {
 		MenuEvent( event );
@@ -2500,8 +2529,14 @@ void idSessionLocal::Draw() {
 	D3P_ScopedCPUSample(Session_Draw);
 	bool fullConsole = false;
 
+	if ( guiActive == guiMainMenu && mapSpawned && game != NULL && game->UsesGameMenus() && !game->IsMainMenuActive() ) {
+		ExitMenu();
+	}
+
 	if ( insideExecuteMapChange ) {
-		if ( guiLoading ) {
+		if ( game != NULL && game->UsesGameMenus() ) {
+			game->DrawLoadScreen();
+		} else if ( guiLoading ) {
 			guiLoading->Redraw( com_frameTime );
 		}
 		if ( guiActive == guiMsg ) {
@@ -2526,7 +2561,11 @@ void idSessionLocal::Draw() {
 			game->Draw( GetLocalClientNum() );
 		}
 
-		guiActive->Redraw( com_frameTime );
+		if ( guiActive == guiMainMenu && game != NULL && game->UsesGameMenus() ) {
+			game->DrawMainMenu();
+		} else {
+			guiActive->Redraw( com_frameTime );
+		}
 	} else if ( readDemo ) {
 		rw->RenderScene( &currentDemoRenderView );
 		renderSystem->DrawDemoPics();
@@ -2724,7 +2763,8 @@ void idSessionLocal::Frame() {
 	}
 
 	// fixedTic lets us run a forced number of usercmd each frame without timing
-	if ( com_fixedTic.GetInteger() ) {
+	extern idCVar com_uncapFPS;
+	if ( com_fixedTic.GetInteger() || com_uncapFPS.GetBool() ) {
 		minTic = latchedTicNumber;
 	}
 

@@ -199,7 +199,7 @@ int SDL_main( int argc, char *argv[] ) {
 	strncpy(exe_path, [ [ [ NSBundle mainBundle ] bundlePath ] cStringUsingEncoding:NSUTF8StringEncoding ], sizeof(exe_path)-1);
 	exe_path[sizeof(exe_path)-1] = '\0';
 	// same for save_path for Posix_GetSavePath()
-	D3_snprintfC99(save_path, sizeof(save_path), "%s/Library/Application Support/dhewm3", [NSHomeDirectory() cStringUsingEncoding:NSUTF8StringEncoding]);
+	D3_snprintfC99(save_path, sizeof(save_path), "%s/Library/Application Support/openetqw", [NSHomeDirectory() cStringUsingEncoding:NSUTF8StringEncoding]);
 	// and preinitializing basepath is easy enough so do that as well
 	{
 		char* snap;

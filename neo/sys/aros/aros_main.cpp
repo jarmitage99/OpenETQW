@@ -330,8 +330,8 @@ static void AROS_InitLog()
 
     char logBkPath[1024];
     strcpy( logBkPath, logPath );
-    idStr::Append( logBkPath, sizeof( logBkPath ), PATHSEPERATOR_STR "dhewm3log-old.txt" );
-    idStr::Append( logPath, sizeof( logPath ), PATHSEPERATOR_STR "dhewm3log.txt" );
+    idStr::Append( logBkPath, sizeof( logBkPath ), PATHSEPERATOR_STR "openetqwlog-old.txt" );
+    idStr::Append( logPath, sizeof( logPath ), PATHSEPERATOR_STR "openetqwlog.txt" );
 
     rename( logPath, logBkPath ); // I hope AROS supports this, but it's standard C89 so it should
 

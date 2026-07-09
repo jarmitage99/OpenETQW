@@ -114,8 +114,33 @@ public:
 };
 
 
+typedef struct etqwInterpState_s {
+	idVec3					origin[ 2 ];
+	idMat3					axis[ 2 ];
+	int						time[ 2 ];
+	const idEntity *		parent;
+	bool					valid;
+	bool					dirty;
+	int						drawFrame;
+	bool					drawMoving;
+	idVec3					drawOrigin;
+	idMat3					drawAxis;
+} etqwInterpState_t;
+
+class idEntity;
+void						Etqw_InterpolatePresented( idEntity *ent );
+int							Etqw_InterpolateAnimTime( void );
+
 class idEntity : public idClass {
 public:
+	virtual etqwScript::idScriptObject*	GetEtqwScriptObject( void ) const { return etqwScriptObject; }
+
+	etqwInterpState_t		etqwInterp;
+	idLinkList<idEntity>	etqwInterpNode;
+	int						etqwInterpPresentTime;
+	virtual idEntity *		GetInterpolationParent( void ) const { return GetBindMaster(); }
+	virtual void			PresentInterpolated( const idVec3 &origin, const idMat3 &axis );
+
 	static const int		MAX_PVS_AREAS = 4;
 
 	int						entityNumber;			// index into the entity list
@@ -131,6 +156,14 @@ public:
 	idStr					name;					// name of entity
 	idDict					spawnArgs;				// key/value pairs used to spawn and initialize entity
 	idScriptObject			scriptObject;			// contains all script defined data for this entity
+	etqwScript::idScriptObject*	etqwScriptObject;
+	class etqwTeamInfo*		etqwGameTeam;
+	bool					etqwForceDisableClip;
+	bool					etqwCanCollideWithTeam;
+	idVec3					etqwBulletTracerStart;
+	idVec3					etqwBulletTracerEnd;
+	idList< idEntityPtr< idEntity > >	etqwOwners;
+	int						etqwStateThread;
 
 	int						thinkFlags;				// TH_? flags
 	int						dormantStart;			// time that the entity was first closed off from player
@@ -281,6 +314,9 @@ public:
 	virtual bool			GetPhysicsToSoundTransform( idVec3 &origin, idMat3 &axis );
 							// called from the physics object when colliding, should return true if the physics simulation should stop
 	virtual bool			Collide( const trace_t &collision, const idVec3 &velocity );
+	virtual void			CollideFatal( idEntity *other ) { }
+	virtual bool			IsSquisher( void ) const { return false; }
+	virtual int				GetPlayerExitTime( const idEntity *player ) const { return 0; }
 							// retrieves impact information, 'ent' is the entity retrieving the info
 	virtual void			GetImpactInfo( idEntity *ent, int id, const idVec3 &point, impactInfo_t *info );
 							// apply an impulse to the physics object, 'ent' is the entity applying the impulse

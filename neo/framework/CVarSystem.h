@@ -143,6 +143,7 @@ public:
 	void					ClearModified( void ) { internalVar->flags &= ~CVAR_MODIFIED; }
 
 	const char *			GetString( void ) const { return internalVar->value; }
+	bool					IsDefaultValue( void ) const { return internalVar->InternalIsDefaultValue(); }
 	bool					GetBool( void ) const { return ( internalVar->integerValue != 0 ); }
 	int						GetInteger( void ) const { return internalVar->integerValue; }
 	float					GetFloat( void ) const { return internalVar->floatValue; }
@@ -178,6 +179,7 @@ private:
 	virtual void			InternalSetBool( const bool newValue ) {}
 	virtual void			InternalSetInteger( const int newValue ) {}
 	virtual void			InternalSetFloat( const float newValue ) {}
+	virtual bool			InternalIsDefaultValue( void ) const { return false; }
 
 	static idCVar *			staticVars;
 };

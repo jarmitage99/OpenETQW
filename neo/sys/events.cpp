@@ -1806,6 +1806,10 @@ void Sys_GenerateEvents() {
 
 	handleMouseGrab();
 
+#if !defined(ID_DEDICATED)
+	GLimp_CheckWindowSize();
+#endif
+
 	char *s = Sys_ConsoleInput();
 
 	if (s)

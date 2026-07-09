@@ -43,6 +43,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Misc.h"
 
 #include "SysCmds.h"
+#include "etqw/EtqwClasses.h"
 
 /*
 ==================
@@ -461,6 +462,15 @@ Cmd_Noclip_f
 argv(0) noclip
 ==================
 */
+void Cmd_SelectWeapon_f( const idCmdArgs &args ) {
+	idPlayer *player = gameLocal.GetLocalPlayer();
+	if ( !player || args.Argc() < 2 ) {
+		gameLocal.Printf( "usage: selectWeapon <slot>\n" );
+		return;
+	}
+	player->SelectWeapon( atoi( args.Argv( 1 ) ), true );
+}
+
 void Cmd_Noclip_f( const idCmdArgs &args ) {
 	const char	*msg;
 	idPlayer	*player;
@@ -496,7 +506,7 @@ void Cmd_Kill_f( const idCmdArgs &args ) {
 			outMsg.WriteByte( GAME_RELIABLE_MESSAGE_KILL );
 			networkSystem->ClientSendReliableMessage( outMsg );
 		} else {
-			player = gameLocal.GetClientByCmdArgs( args );
+			player = args.Argc() < 2 ? gameLocal.GetLocalPlayer() : gameLocal.GetClientByCmdArgs( args );
 			if ( !player ) {
 				common->Printf( "kill <client nickname> or kill <client index>\n" );
 				return;
@@ -692,14 +702,17 @@ void Cmd_SetViewpos_f( const idCmdArgs &args ) {
 		return;
 	}
 
-	if ( ( args.Argc() != 4 ) && ( args.Argc() != 5 ) ) {
-		gameLocal.Printf( "usage: setviewpos <x> <y> <z> <yaw>\n" );
+	if ( args.Argc() < 4 || args.Argc() > 6 ) {
+		gameLocal.Printf( "usage: setviewpos <x> <y> <z> [yaw] [pitch]\n" );
 		return;
 	}
 
 	angles.Zero();
-	if ( args.Argc() == 5 ) {
+	if ( args.Argc() >= 5 ) {
 		angles.yaw = atof( args.Argv( 4 ) );
+	}
+	if ( args.Argc() == 6 ) {
+		angles.pitch = atof( args.Argv( 5 ) );
 	}
 
 	for ( i = 0 ; i < 3 ; i++ ) {
@@ -2323,9 +2336,11 @@ void idGameLocal::InitConsoleCommands( void ) {
 	cmdSystem->AddCommand( "god",					Cmd_God_f,					CMD_FL_GAME|CMD_FL_CHEAT,	"enables god mode" );
 	cmdSystem->AddCommand( "notarget",				Cmd_Notarget_f,				CMD_FL_GAME|CMD_FL_CHEAT,	"disables the player as a target" );
 	cmdSystem->AddCommand( "noclip",				Cmd_Noclip_f,				CMD_FL_GAME|CMD_FL_CHEAT,	"disables collision detection for the player" );
+	cmdSystem->AddCommand( "selectWeapon",			Cmd_SelectWeapon_f,			CMD_FL_GAME,				"selects a weapon slot of the player" );
 	cmdSystem->AddCommand( "kill",					Cmd_Kill_f,					CMD_FL_GAME,				"kills the player" );
 	cmdSystem->AddCommand( "where",					Cmd_GetViewpos_f,			CMD_FL_GAME|CMD_FL_CHEAT,	"prints the current view position" );
 	cmdSystem->AddCommand( "getviewpos",			Cmd_GetViewpos_f,			CMD_FL_GAME|CMD_FL_CHEAT,	"prints the current view position" );
+	cmdSystem->AddCommand( "etqwListClasses",		Etqw_ListClasses_f,			CMD_FL_GAME,				"lists the ETQW player classes and the weapon options of g_etqwClassOption" );
 	cmdSystem->AddCommand( "setviewpos",			Cmd_SetViewpos_f,			CMD_FL_GAME|CMD_FL_CHEAT,	"sets the current view position" );
 	cmdSystem->AddCommand( "teleport",				Cmd_Teleport_f,				CMD_FL_GAME|CMD_FL_CHEAT,	"teleports the player to an entity location", idGameLocal::ArgCompletion_EntityName );
 	cmdSystem->AddCommand( "trigger",				Cmd_Trigger_f,				CMD_FL_GAME|CMD_FL_CHEAT,	"triggers an entity", idGameLocal::ArgCompletion_EntityName );

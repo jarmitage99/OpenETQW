@@ -219,6 +219,15 @@ public:
 								// Directly sample a keystate.
 	virtual int					KeyState( int key ) = 0;
 
+	virtual class idSoundWorld *	GetMenuSoundWorld( void ) = 0;
+	virtual const char *		GetKeyBinding( int keyNum ) = 0;
+	virtual void				SetKeyBinding( int keyNum, const char *binding ) = 0;
+	virtual bool				IsKeyDown( int keyNum ) = 0;
+	virtual const char *		KeyNumToString( int keyNum, bool localized ) = 0;
+	virtual int					StringToKeyNum( const char *name ) = 0;
+	virtual const char *		GetClipboardText( void ) = 0;
+	virtual void				SetClipboardText( const char *text ) = 0;
+
 	/* Some Mods (like Ruiner and DarkMod when it still was a mod) used "SourceHook"
 	 * to override Doom3 Methods to call their own code before the original method
 	 * was executed.. this is super ugly and probably not super portable either.

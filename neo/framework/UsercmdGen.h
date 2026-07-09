@@ -82,9 +82,16 @@ const int IMPULSE_27			= 27;			// <unused>
 const int IMPULSE_28			= 28;			// vote yes
 const int IMPULSE_29			= 29;			// vote no
 const int IMPULSE_40			= 40;			// use vehicle
+const int IMPULSE_41			= 41;
+const int IMPULSE_42			= 42;
+const int IMPULSE_43			= 43;
 
 // usercmd_t->flags
 const int UCF_IMPULSE_SEQUENCE	= 0x0001;		// toggled every time an impulse command is sent
+const int UCF_MODESWITCH		= 0x0002;
+const int UCF_SPRINT			= 0x0004;
+const int UCF_ACTIVATE		= 0x0008;
+const int UCF_TOPHAT		= 0x0010;
 
 class usercmd_t {
 public:
@@ -163,6 +170,8 @@ public:
 
 	// Directly sample a usercmd.
 	virtual usercmd_t	GetDirectUsercmd( void ) = 0;
+
+	virtual bool		PreviewViewAngles( float angles[3] ) = 0;
 };
 
 extern idUsercmdGen	*usercmdGen;

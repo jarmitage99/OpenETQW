@@ -1451,6 +1451,7 @@ void idRestoreGame::ReadContactInfo( contactInfo_t &contactInfo ) {
 	ReadFloat( contactInfo.dist );
 	ReadInt( contactInfo.contents );
 	ReadMaterial( contactInfo.material );
+	contactInfo.polygon = NULL;
 	ReadInt( contactInfo.modelFeature );
 	ReadInt( contactInfo.trmFeature );
 	ReadInt( contactInfo.entityNum );

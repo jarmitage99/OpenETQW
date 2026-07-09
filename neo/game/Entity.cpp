@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/async/NetworkSystem.h"
 #include "framework/DeclEntityDef.h"
 #include "renderer/ModelManager.h"
+#include "framework/FileSystem.h"
 
 #include "gamesys/SysCvar.h"
 #include "physics/Physics_Parametric.h"
@@ -45,6 +46,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "SmokeParticles.h"
 
 #include "Entity.h"
+#include "etqw/EtqwScript.h"
+#include "etqw/ui/UiMain.h"
 
 /*
 ===============================================================================
@@ -211,6 +214,12 @@ AddRenderGui
 ================
 */
 void AddRenderGui( const char *name, idUserInterface **gui, const idDict *args ) {
+	idStr guiFile = name;
+	guiFile.DefaultFileExtension( ".gui" );
+	if ( fileSystem->ReadFile( guiFile, NULL, NULL ) < 0 ) {
+		*gui = NULL;
+		return;
+	}
 	const idKeyValue *kv = args->MatchPrefix( "gui_parm", NULL );
 	*gui = uiManager->FindGui( name, true, ( kv != NULL ) );
 	UpdateGuiParms( *gui, args );
@@ -233,6 +242,11 @@ void idGameEdit::ParseSpawnArgsToRenderEntity( const idDict *args, renderEntity_
 	const idDeclModelDef *modelDef;
 
 	memset( renderEntity, 0, sizeof( *renderEntity ) );
+
+	renderEntity->maxVisDist = args->GetFloat( "maxVisDist", "0" );
+	renderEntity->pushIntoConnectedOutsideAreas = args->GetBool( "pushIntoConnectedOutsideAreas" );
+	renderEntity->minVisDist = args->GetFloat( "minVisDist", "0" );
+	renderEntity->visDistFalloff = args->GetFloat( "visDistFalloff", "0.25" );
 
 	temp = args->GetString( "model" );
 
@@ -401,6 +415,19 @@ idEntity::idEntity() {
 
 	entityNumber	= ENTITYNUM_NONE;
 	entityDefNumber = -1;
+	etqwScriptObject = NULL;
+	etqwGameTeam = NULL;
+	etqwForceDisableClip = false;
+	etqwCanCollideWithTeam = true;
+	etqwBulletTracerStart.Zero();
+	etqwBulletTracerEnd.Zero();
+	etqwStateThread = -1;
+	etqwInterp.valid = false;
+	etqwInterp.dirty = false;
+	etqwInterp.parent = NULL;
+	etqwInterp.drawFrame = -1;
+	etqwInterpNode.SetOwner( this );
+	etqwInterpPresentTime = -1;
 
 	spawnNode.SetOwner( this );
 	activeNode.SetOwner( this );
@@ -479,6 +506,7 @@ void idEntity::Spawn( void ) {
 	gameEdit->ParseSpawnArgsToRenderEntity( &spawnArgs, &renderEntity );
 
 	renderEntity.entityNum = entityNumber;
+	Etqw_UISpawnSurfaceGuis( this );
 
 	// go dormant within 5 frames so that when the map starts most monsters are dormant
 	dormantStart = gameLocal.time - DELAY_DORMANT_TIME + gameLocal.msec * 5;
@@ -564,12 +592,14 @@ void idEntity::Spawn( void ) {
 
 	// setup script object
 	if ( ShouldConstructScriptObjectAtSpawn() && spawnArgs.GetString( "scriptobject", NULL, &scriptObjectName ) ) {
-		if ( !scriptObject.SetType( scriptObjectName ) ) {
-			gameLocal.Error( "Script object '%s' not found on entity '%s'.", scriptObjectName, name.c_str() );
+		if ( scriptObject.SetType( scriptObjectName ) ) {
+			ConstructScriptObject();
+		} else {
+			gameLocal.DPrintf( "Script object '%s' not found on entity '%s'.\n", scriptObjectName, name.c_str() );
 		}
-
-		ConstructScriptObject();
 	}
+
+	Etqw_EntityConstructScriptObject( this );
 }
 
 /*
@@ -591,6 +621,7 @@ idEntity::~idEntity( void ) {
 
 	DeconstructScriptObject();
 	scriptObject.Free();
+	Etqw_EntityDestructScriptObject( this );
 
 	if ( thinkFlags ) {
 		BecomeInactive( thinkFlags );
@@ -619,6 +650,7 @@ idEntity::~idEntity( void ) {
 	signals = NULL;
 
 	FreeModelDef();
+	Etqw_UIFreeSurfaceGuis( this );
 	FreeSoundEmitter( false );
 
 	gameLocal.UnregisterEntity( this );
@@ -1228,6 +1260,13 @@ void idEntity::UpdateModel( void ) {
 	BecomeActive( TH_UPDATEVISUALS );
 }
 
+void idEntity::PresentInterpolated( const idVec3 &origin, const idMat3 &axis ) {
+	renderEntity_t interpolated = renderEntity;
+	interpolated.origin = origin;
+	interpolated.axis = axis;
+	gameRenderWorld->UpdateEntityDef( modelDefHandle, &interpolated );
+}
+
 /*
 ================
 idEntity::UpdateVisuals
@@ -1422,6 +1461,7 @@ void idEntity::Present( void ) {
 	} else {
 		gameRenderWorld->UpdateEntityDef( modelDefHandle, &renderEntity );
 	}
+	Etqw_InterpolatePresented( this );
 }
 
 /*
@@ -1454,7 +1494,9 @@ bool idEntity::UpdateRenderEntity( renderEntity_s *renderEntity, const renderVie
 
 	idAnimator *animator = GetAnimator();
 	if ( animator ) {
-		return animator->CreateFrame( gameLocal.time, false );
+		const int animTime = animator->IsAnimating( gameLocal.time ) ? Etqw_InterpolateAnimTime() : gameLocal.time;
+		const bool created = animator->CreateFrame( animTime, false );
+		return created;
 	}
 
 	return false;
@@ -2425,7 +2467,7 @@ void idEntity::InitDefaultPhysics( const idVec3 &origin, const idMat3 &axis ) {
 	idClipModel *clipModel = NULL;
 
 	// check if a clipmodel key/value pair is set
-	if ( spawnArgs.GetString( "clipmodel", "", &temp ) ) {
+	if ( spawnArgs.GetString( "clipmodel", "", &temp ) || spawnArgs.GetString( "cm_model", "", &temp ) ) {
 		if ( idClipModel::CheckModel( temp ) ) {
 			clipModel = new idClipModel( temp );
 		}
@@ -2716,7 +2758,7 @@ idEntity::SetAxis
 */
 void idEntity::SetAxis( const idMat3 &axis ) {
 
-	if ( GetPhysics()->IsType( idPhysics_Actor::Type ) ) {
+	if ( IsType( idActor::Type ) && GetPhysics()->IsType( idPhysics_Actor::Type ) ) {
 		static_cast<idActor *>(this)->viewAxis = axis;
 	} else {
 		GetPhysics()->SetAxis( axis );

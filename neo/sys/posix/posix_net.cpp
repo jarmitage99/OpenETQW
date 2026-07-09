@@ -53,6 +53,7 @@ idPort clientPort, serverPort;
 
 idCVar net_ip( "net_ip", "localhost", CVAR_SYSTEM, "local IP address" );
 idCVar net_port( "net_port", "", CVAR_SYSTEM | CVAR_INTEGER, "local IP port number" );
+idCVar net_forceDrop( "net_forceDrop", "0", CVAR_SYSTEM | CVAR_INTEGER, "percentage of received packets dropped, for testing" );
 
 typedef struct {
 	unsigned int ip;
@@ -433,17 +434,19 @@ bool idPort::GetPacket( netadr_t &net_from, void *data, int &size, int maxSize )
 		return false;
 	}
 
-	fromlen = sizeof( from );
-	ret = recvfrom( netSocket, data, maxSize, 0, (struct sockaddr *) &from, (socklen_t *) &fromlen );
+	do {
+		fromlen = sizeof( from );
+		ret = recvfrom( netSocket, data, maxSize, 0, (struct sockaddr *) &from, (socklen_t *) &fromlen );
 
-	if ( ret == -1 ) {
-		if (errno == EWOULDBLOCK || errno == ECONNREFUSED) {
-			// those commonly happen, don't verbose
+		if ( ret == -1 ) {
+			if (errno == EWOULDBLOCK || errno == ECONNREFUSED) {
+				// those commonly happen, don't verbose
+				return false;
+			}
+			common->DPrintf( "idPort::GetPacket recvfrom(): %s\n", strerror( errno ) );
 			return false;
 		}
-		common->DPrintf( "idPort::GetPacket recvfrom(): %s\n", strerror( errno ) );
-		return false;
-	}
+	} while ( net_forceDrop.GetInteger() > 0 && rand() < net_forceDrop.GetInteger() * ( RAND_MAX / 100 ) );
 
 	assert( ret < maxSize );
 

@@ -30,8 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 #define	__GAMEBASE_H__
 
 // default scripts
-#define SCRIPT_DEFAULTDEFS		"script/doom_defs.script"
-#define SCRIPT_DEFAULT			"script/doom_main.script"
+#define SCRIPT_DEFAULTDEFS		"script/etqwport_defs.script"
+#define SCRIPT_DEFAULT			"script/etqwport_main.script"
 #define SCRIPT_DEFAULTFUNC		"doom_main"
 
 #define LAGO_IMG_WIDTH			64
@@ -64,7 +64,7 @@ If you have questions concerning this license or the applicable additional terms
 #define	MASK_ALL				(-1)
 #define	MASK_SOLID				(CONTENTS_SOLID)
 #define	MASK_MONSTERSOLID		(CONTENTS_SOLID|CONTENTS_MONSTERCLIP|CONTENTS_BODY)
-#define	MASK_PLAYERSOLID		(CONTENTS_SOLID|CONTENTS_PLAYERCLIP|CONTENTS_BODY)
+#define	MASK_PLAYERSOLID		(CONTENTS_SOLID|CONTENTS_PLAYERCLIP|CONTENTS_BODY|CONTENTS_SLIDEMOVER)
 #define	MASK_DEADSOLID			(CONTENTS_SOLID|CONTENTS_PLAYERCLIP)
 #define	MASK_WATER				(CONTENTS_WATER)
 #define	MASK_OPAQUE				(CONTENTS_OPAQUE)

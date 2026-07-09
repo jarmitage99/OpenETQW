@@ -826,7 +826,9 @@ idAFEntity_Base::SetCombatContents
 ================
 */
 void idAFEntity_Base::SetCombatContents( bool enable ) {
-	assert( combatModel );
+	if ( !combatModel ) {
+		return;
+	}
 	if ( enable && combatModelContents ) {
 		assert( !combatModel->GetContents() );
 		combatModel->SetContents( combatModelContents );

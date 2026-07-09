@@ -73,6 +73,7 @@ class idPlayer;
 class idCamera;
 class idWorldspawn;
 class idTestModel;
+class rvEffect;
 class idSmokeParticles;
 class idEntityFx;
 class idTypeInfo;
@@ -107,6 +108,8 @@ typedef struct snapshot_s {
 	int						sequence;
 	entityState_t *			firstEntityState;
 	int						pvs[ENTITY_PVS_SIZE];
+	int						time;
+	int						aorUpdated[ENTITY_PVS_SIZE];
 	struct snapshot_s *		next;
 } snapshot_t;
 
@@ -147,7 +150,26 @@ enum {
 	GAME_RELIABLE_MESSAGE_STARTSTATE,
 	GAME_RELIABLE_MESSAGE_MENU,
 	GAME_RELIABLE_MESSAGE_WARMUPTIME,
-	GAME_RELIABLE_MESSAGE_EVENT
+	GAME_RELIABLE_MESSAGE_EVENT,
+	GAME_RELIABLE_MESSAGE_ETQW_VOTE,
+	GAME_RELIABLE_MESSAGE_ETQW_CALLVOTE,
+	GAME_RELIABLE_MESSAGE_ETQW_TEAM,
+	GAME_RELIABLE_MESSAGE_ETQW_PLAYERSTATE,
+	GAME_RELIABLE_MESSAGE_ETQW_QUICKCHAT,
+	GAME_RELIABLE_MESSAGE_ETQW_FIRETEAMCHAT,
+	GAME_RELIABLE_MESSAGE_ETQW_FIRETEAM,
+	GAME_RELIABLE_MESSAGE_ETQW_ADMIN,
+	GAME_RELIABLE_MESSAGE_ETQW_MENUINPUT,
+	GAME_RELIABLE_MESSAGE_ETQW_CMCLICK,
+	GAME_RELIABLE_MESSAGE_ETQW_ACTIVETASK,
+	GAME_RELIABLE_MESSAGE_ETQW_TASK,
+	GAME_RELIABLE_MESSAGE_ETQW_GUISCRIPT,
+	GAME_RELIABLE_MESSAGE_ETQW_NETWORKCOMMAND,
+	GAME_RELIABLE_MESSAGE_ETQW_OBITUARY,
+	GAME_RELIABLE_MESSAGE_ETQW_ENDGAMESTATS,
+	GAME_RELIABLE_MESSAGE_ETQW_SPAWNPOINT,
+	GAME_RELIABLE_MESSAGE_ETQW_LIFESTAT,
+	GAME_RELIABLE_MESSAGE_ETQW_NETWORKEVENT
 };
 
 typedef enum {
@@ -213,6 +235,8 @@ public:
 	bool					IsValid( void ) const;
 	type *					GetEntity( void ) const;
 	int						GetEntityNum( void ) const;
+	type *					operator->( void ) const { return GetEntity(); }
+							operator type *( void ) const { return GetEntity(); }
 
 private:
 	int						spawnId;
@@ -222,6 +246,8 @@ private:
 
 class idGameLocal : public idGame {
 public:
+	rvEffect *				PlayEffect( const char *effectName, const idVec3 &origin, const idMat3 &axis, bool loop = false, const idVec3 *endOrigin = NULL );
+
 	idDict					serverInfo;				// all the tunable parameters, like numclients, etc
 	int						numClients;				// pulled from serverInfo and verified
 	idDict					userInfo[MAX_CLIENTS];	// client specific settings
@@ -295,7 +321,9 @@ public:
 	int						realClientTime;			// real client time
 	bool					isNewFrame;				// true if this is a new game frame, not a rerun due to prediction
 	float					clientSmoothing;		// smoothing of other clients in the view
+	float					drawFraction;
 	int						entityDefBits;			// bits required to store an entity def number
+	int						numStartupEntityDefs;
 
 	static const char *		sufaceTypeNames[ MAX_SURFACE_TYPES ];	// text names for surface types
 
@@ -380,6 +408,7 @@ public:
 	idEntity *				SpawnEntityType( const idTypeInfo &classdef, const idDict *args = NULL, bool bIsClientReadSnapshot = false );
 	bool					SpawnEntityDef( const idDict &args, idEntity **ent = NULL, bool setDefaults = true );
 	int						GetSpawnId( const idEntity *ent ) const;
+	int						GetSpawnCount( void ) const { return spawnCount; }
 
 	const idDeclEntityDef *	FindEntityDef( const char *name, bool makeDefault = true ) const;
 	const idDict *			FindEntityDefDict( const char *name, bool makeDefault = true ) const;
@@ -418,7 +447,7 @@ public:
 	void					RadiusPush( const idVec3 &origin, const float radius, const float push, const idEntity *inflictor, const idEntity *ignore, float inflictorScale, const bool quake );
 	void					RadiusPushClipModel( const idVec3 &origin, const float push, const idClipModel *clipModel );
 
-	void					ProjectDecal( const idVec3 &origin, const idVec3 &dir, float depth, bool parallel, float size, const char *material, float angle = 0 );
+	void					ProjectDecal( const idVec3 &origin, const idVec3 &dir, float depth, bool parallel, float size, const char *material, float angle = 0, const idVec4 *stRect = NULL );
 	void					BloodSplat( const idVec3 &origin, const idVec3 &dir, float size, const char *material );
 
 	void					CallFrameCommand( idEntity *ent, const function_t *frameCommand );
@@ -561,6 +590,23 @@ private:
 	void					UpdateLagometer( int aheadOfServer, int dupeUsercmds );
 
 	virtual void			GetMapLoadingGUI( char gui[ MAX_STRING_CHARS ] );
+	virtual bool			HandleKeyEvent( int key, bool down, const char *binding, bool menuActive );
+	virtual bool			HandleCharEvent( int ch, bool menuActive );
+	virtual bool			HandleMouseEvent( int dx, int dy, bool menuActive );
+	virtual bool			UsesGameMenus( void );
+	virtual void			ShowMainMenu( void );
+	virtual bool			IsMainMenuActive( void );
+	virtual void			DrawMainMenu( void );
+	virtual bool			HandleMainMenuEvent( int evType, int evValue, int evValue2 );
+	virtual void			ShowLevelLoadScreen( const char *mapName );
+	virtual void			HideLevelLoadScreen( void );
+	virtual void			DrawLoadScreen( void );
+	virtual void			PreShutdown( void );
+	virtual void			SetDrawFraction( float fraction );
+	virtual void			SetDrawViewAngles( bool valid, const float angles[3] );
+	virtual bool			GetSensitivity( float &scaleX, float &scaleY );
+	virtual void			MessageBox( int type, const char *title, const char *message, const char *arg );
+	virtual void			CloseMessageBox( void );
 };
 
 //============================================================================

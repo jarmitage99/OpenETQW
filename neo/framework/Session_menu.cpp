@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/Game.h"
 #include "sound/sound.h"
 #include "ui/UserInterface.h"
+#include "renderer/tr_local.h"
 
 #include "framework/Session_local.h"
 
@@ -77,6 +78,10 @@ void idSessionLocal::StartMenu( bool playIntro ) {
 
 	SetGUI( guiMainMenu, NULL );
 	guiMainMenu->HandleNamedEvent( playIntro ? "playIntro" : "noIntro" );
+
+	if ( game != NULL && game->UsesGameMenus() ) {
+		game->ShowMainMenu();
+	}
 
 
 	if(fileSystem->HasD3XP()) {
@@ -1039,16 +1044,6 @@ void idSessionLocal::HandleMainMenuCommands( const char *menuCommand ) {
 			continue;
 		}
 
-		if ( !idStr::Icmp( cmd, "CheckUpdate" ) ) {
-			idAsyncNetwork::client.SendVersionCheck();
-			continue;
-		}
-
-		if ( !idStr::Icmp( cmd, "CheckUpdate2" ) ) {
-			idAsyncNetwork::client.SendVersionCheck( true );
-			continue;
-		}
-
 		if ( !idStr::Icmp( cmd, "checkKeys" ) ) {
 #if ID_ENFORCE_KEY
 			// not a strict check so you silently auth in the background without bugging the user
@@ -1193,6 +1188,21 @@ void idSessionLocal::MenuEvent( const sysEvent_t *event ) {
 	const char	*menuCommand;
 
 	if ( guiActive == NULL ) {
+		return;
+	}
+
+	if ( guiActive == guiMainMenu && game != NULL && game->UsesGameMenus() ) {
+		int value = event->evValue;
+		int value2 = event->evValue2;
+		if ( event->evType == SE_MOUSE_ABS ) {
+			value = value * glConfig.vidWidth / glConfig.winWidth;
+			value2 = value2 * glConfig.vidHeight / glConfig.winHeight;
+		}
+		if ( !game->HandleMainMenuEvent( event->evType, value, value2 ) ) {
+			if ( event->evType == SE_KEY && event->evValue2 == 1 && event->evValue >= K_F1 && event->evValue <= K_F12 ) {
+				idKeyInput::ExecKeyBinding( event->evValue );
+			}
+		}
 		return;
 	}
 

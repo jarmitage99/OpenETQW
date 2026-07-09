@@ -50,6 +50,24 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/Licensee.h" // DG: for ID__DATE__
 
 #include "Game_local.h"
+#include "etqw/ui/UiMain.h"
+#include "etqw/EtqwUiHooks.h"
+#include "etqw/EtqwEntities.h"
+#include "etqw/EtqwInventory.h"
+#include "etqw/EtqwScript.h"
+#include "etqw/EtqwPathing.h"
+#include "etqw/EtqwDamage.h"
+#include "etqw/EtqwBots.h"
+#include "etqw/EtqwBotBrain.h"
+#include "etqw/EtqwHud.h"
+#include "etqw/EtqwMenus.h"
+#include "etqw/EtqwProficiency.h"
+#include "etqw/EtqwRequirements.h"
+#include "etqw/EtqwPlayer.h"
+#include "etqw/EtqwClasses.h"
+#include "etqw/EtqwRules.h"
+#include "etqw/EtqwVehicle.h"
+#include "bse/BSE.h"
 
 #ifndef GAME_DLL
 #include "tools/compilers/aas/AASFileManager.h"
@@ -245,6 +263,7 @@ void idGameLocal::Clear( void ) {
 	realClientTime = 0;
 	isNewFrame = true;
 	clientSmoothing = 0.1f;
+	drawFraction = 1.0f;
 	entityDefBits = 0;
 
 	nextGibTime = 0;
@@ -321,6 +340,10 @@ void idGameLocal::Init( void ) {
 	declManager->RegisterDeclType( "model",				DECL_MODELDEF,		idDeclAllocator<idDeclModelDef> );
 	declManager->RegisterDeclType( "export",			DECL_MODELEXPORT,	idDeclAllocator<idDecl> );
 
+	Etqw_RegisterDeclTypes();
+
+	BSE_Init();
+
 	// register game specific decl folders
 	declManager->RegisterDeclFolder( "def",				".def",				DECL_ENTITYDEF );
 	declManager->RegisterDeclFolder( "fx",				".fx",				DECL_FX );
@@ -332,6 +355,7 @@ void idGameLocal::Init( void ) {
 	cmdSystem->AddCommand( "printModelDefs", idPrintDecls_f<DECL_MODELDEF>, CMD_FL_SYSTEM|CMD_FL_GAME, "prints a model def", idCmdSystem::ArgCompletion_Decl<DECL_MODELDEF> );
 
 	Clear();
+	numStartupEntityDefs = declManager->GetNumDecls( DECL_ENTITYDEF );
 
 	idEvent::Init();
 	idClass::Init();
@@ -340,6 +364,9 @@ void idGameLocal::Init( void ) {
 
 	// load default scripts
 	program.Startup( SCRIPT_DEFAULT );
+
+	Etqw_ScriptInit();
+	Etqw_UIInit();
 
 	smokeParticles = new idSmokeParticles;
 
@@ -404,6 +431,8 @@ void idGameLocal::Shutdown( void ) {
 	delete smokeParticles;
 	smokeParticles = NULL;
 
+	Etqw_UIShutdown();
+
 	idClass::Shutdown();
 
 	// clear list with forces
@@ -411,6 +440,8 @@ void idGameLocal::Shutdown( void ) {
 
 	// free the program data
 	program.FreeData();
+
+	Etqw_ScriptShutdown();
 
 	// delete the .map file
 	delete mapFile;
@@ -832,6 +863,9 @@ const idDict* idGameLocal::SetUserInfo( int clientNum, const idDict &userInfo, b
 		if ( entities[ clientNum ] && entities[ clientNum ]->IsType( idPlayer::Type ) ) {
 			modifiedInfo |= static_cast<idPlayer *>( entities[ clientNum ] )->UserInfoChanged( canModify );
 		}
+		if ( !isClient ) {
+			Etqw_ClientUserInfoChanged( clientNum );
+		}
 
 		if ( !isClient ) {
 			// now mark this client in game
@@ -870,6 +904,7 @@ void idGameLocal::SetServerInfo( const idDict &_serverInfo ) {
 
 	serverInfo = _serverInfo;
 	UpdateServerInfoFlags();
+	UI_HookServerInfoChanged();
 
 	if ( !isClient ) {
 		// Let our clients know the server info changed
@@ -1016,6 +1051,7 @@ void idGameLocal::LocalMapRestart( ) {
 	savedEventQueue.Shutdown();
 
 	MapClear( false );
+	Etqw_BotBrainMapShutdown();
 
 	// clear the smoke particle free list
 	smokeParticles->Init();
@@ -1187,6 +1223,8 @@ void idGameLocal::MapPopulate( void ) {
 	if ( isMultiplayer ) {
 		cvarSystem->SetCVarBool( "r_skipSpecular", false );
 	}
+	Etqw_ScriptMapLoad();
+
 	// parse the key/value pairs and spawn entities
 	SpawnMapEntities();
 
@@ -1205,6 +1243,8 @@ void idGameLocal::MapPopulate( void ) {
 	// before the physics are run so entities can bind correctly
 	Printf( "==== Processing events ====\n" );
 	idEvent::ServiceEvents();
+
+	Etqw_ScriptMapStart();
 }
 
 /*
@@ -1229,8 +1269,11 @@ void idGameLocal::InitFromNewMap( const char *mapName, idRenderWorld *renderWorl
 	gameRenderWorld = renderWorld;
 	gameSoundWorld = soundWorld;
 
+	Etqw_UILoadStatus( "guis/mainmenu/loading/mapdata", -1 );
+	Etqw_UILoadStatus( "guis/mainmenu/loading/loading_map", -1 );
 	LoadMap( mapName, randseed );
 
+	Etqw_UILoadStatus( "guis/mainmenu/loading/compiling_scripts", -1 );
 	InitScriptForMap();
 
 	MapPopulate();
@@ -1322,7 +1365,7 @@ bool idGameLocal::InitFromSaveGame( const char *mapName, idRenderWorld *renderWo
 	g_skill.SetInteger( i );
 
 	// precache the player
-	FindEntityDef( "player_doommarine", false );
+	FindEntityDef( va( "player_etqw_%s", g_etqwTeam.GetString() ), false );
 
 	// precache any media specified in the map
 	for ( i = 0; i < mapFile->GetNumEntities(); i++ ) {
@@ -1564,6 +1607,7 @@ void idGameLocal::MapShutdown( void ) {
 	if ( smokeParticles ) {
 		smokeParticles->Shutdown();
 	}
+	Etqw_WakesShutdown();
 
 	pvs.Shutdown();
 
@@ -1578,6 +1622,14 @@ void idGameLocal::MapShutdown( void ) {
 	gameSoundWorld = NULL;
 
 	gamestate = GAMESTATE_NOMAP;
+
+	Etqw_ScriptMapShutdown();
+	Etqw_ClearPlayZones();
+	Etqw_BotsMapShutdown();
+	Etqw_HudMapShutdown();
+	Etqw_ProficiencyMapShutdown();
+	Etqw_RequirementsMapShutdown();
+	Etqw_PlayerSightMapShutdown();
 }
 
 /*
@@ -1768,6 +1820,8 @@ void idGameLocal::CacheDictionaryMedia( const idDict *dict ) {
 				|| !idStr::Icmpn( kv->GetKey(), "gui_parm", 8 )
 				|| !idStr::Icmp( kv->GetKey(), "gui_inventory" ) ) {
 				// unfortunate flag names, they aren't actually a gui
+			} else if ( Etqw_UIIsRetailGui( kv->GetValue() ) ) {
+				declManager->MediaPrint( "Precaching retail gui %s\n", kv->GetValue().c_str() );
 			} else {
 				declManager->MediaPrint( "Precaching gui %s\n", kv->GetValue().c_str() );
 				idUserInterface *gui = uiManager->Alloc();
@@ -1911,7 +1965,18 @@ void idGameLocal::SpawnPlayer( int clientNum ) {
 
 	args.SetInt( "spawn_entnum", clientNum );
 	args.Set( "name", va( "player%d", clientNum + 1 ) );
-	args.Set( "classname", isMultiplayer ? "player_doommarine_mp" : "player_doommarine" );
+	args.Set( "classname", va( "player_etqw_%s", Etqw_ClientTeam( clientNum ) ) );
+	if ( Etqw_IsBot( clientNum ) ) {
+		args.Set( "name", va( "bot%d", clientNum + 1 ) );
+	}
+	const idDict *playerDef = FindEntityDefDict( args.GetString( "classname" ), false );
+	if ( playerDef != NULL ) {
+		idDict classArgs = *playerDef;
+		Etqw_SetPlayerClassArgs( classArgs, Etqw_ClientClass( clientNum ), Etqw_ClientClassOption( clientNum ) );
+		args.Set( "etqw_class", classArgs.GetString( "etqw_class" ) );
+		args.Set( "etqw_class_option", classArgs.GetString( "etqw_class_option" ) );
+		args.Set( "model", classArgs.GetString( "model" ) );
+	}
 	if ( !SpawnEntityDef( args, &ent ) || !entities[ clientNum ] ) {
 		Error( "Failed to spawn player as '%s'", args.GetString( "classname" ) );
 	}
@@ -2276,7 +2341,7 @@ gameReturn_t idGameLocal::RunFrame( const usercmd_t *clientCmds ) {
 		// update the game time
 		framenum++;
 		previousTime = time;
-		msec = CalcMSec( framenum ); // dezo2/DG: recalculate each frame, see comment at CalcMSec()
+		msec = isMultiplayer ? USERCMD_MSEC : CalcMSec( framenum ); // dezo2/DG: recalculate each frame, see comment at CalcMSec()
 		time += msec;
 		realClientTime = time;
 
@@ -2307,6 +2372,7 @@ gameReturn_t idGameLocal::RunFrame( const usercmd_t *clientCmds ) {
 
 		// set the user commands for this frame
 		memcpy( usercmds, clientCmds, numClients * sizeof( usercmds[ 0 ] ) );
+		Etqw_BotsFrame( usercmds );
 
 		// free old smoke particles
 		smokeParticles->FreeSmokes();
@@ -2316,6 +2382,8 @@ gameReturn_t idGameLocal::RunFrame( const usercmd_t *clientCmds ) {
 
 		// update our gravity vector if needed.
 		UpdateGravity();
+
+		Etqw_ScriptThink();
 
 		// create a merged pvs for all players
 		SetupPlayerPVS();
@@ -2364,6 +2432,9 @@ gameReturn_t idGameLocal::RunFrame( const usercmd_t *clientCmds ) {
 			}
 		}
 
+		Etqw_ScriptEntityPostThink();
+		Etqw_WakesThink();
+
 		// remove any entities that have stopped thinking
 		if ( numEntitiesToDeactivate ) {
 			idEntity *next_ent;
@@ -2395,6 +2466,8 @@ gameReturn_t idGameLocal::RunFrame( const usercmd_t *clientCmds ) {
 		if ( isMultiplayer ) {
 			mpGame.Run();
 		}
+		Etqw_RulesPostFrame();
+		Etqw_InterpolateSample();
 
 		// display how long it took to calculate the current game frame
 		if ( g_frametime.GetBool() ) {
@@ -2531,6 +2604,22 @@ void idGameLocal::CalcFov( float base_fov, float &fov_x, float &fov_y ) const {
 	}
 }
 
+void idGameLocal::SetDrawFraction( float fraction ) {
+	drawFraction = fraction;
+}
+
+void idGameLocal::SetDrawViewAngles( bool valid, const float angles[3] ) {
+	Etqw_InterpolateViewAngles( valid, angles );
+}
+
+bool idGameLocal::GetSensitivity( float &scaleX, float &scaleY ) {
+	idPlayer *player = GetLocalPlayer();
+	if ( player == NULL ) {
+		return false;
+	}
+	return Etqw_PlayerVehicleSensitivity( player, scaleX, scaleY );
+}
+
 /*
 ================
 idGameLocal::Draw
@@ -2539,6 +2628,7 @@ makes rendering and sound system calls
 ================
 */
 bool idGameLocal::Draw( int clientNum ) {
+	Etqw_InterpolateDraw( drawFraction );
 	if ( isMultiplayer ) {
 		return mpGame.Draw( clientNum );
 	}
@@ -2562,9 +2652,7 @@ idGameLocal::HandleESC
 */
 escReply_t idGameLocal::HandleESC( idUserInterface **gui ) {
 	if ( isMultiplayer ) {
-		*gui = StartMenu();
-		// we may set the gui back to NULL to hide it
-		return ESC_GUI;
+		return ESC_MAIN;
 	}
 	idPlayer *player = GetLocalPlayer();
 	if ( player ) {
@@ -2583,10 +2671,7 @@ idGameLocal::StartMenu
 ================
 */
 idUserInterface* idGameLocal::StartMenu( void ) {
-	if ( !isMultiplayer ) {
-		return NULL;
-	}
-	return mpGame.StartMenu();
+	return NULL;
 }
 
 /*
@@ -2595,10 +2680,72 @@ idGameLocal::HandleGuiCommands
 ================
 */
 const char* idGameLocal::HandleGuiCommands( const char *menuCommand ) {
-	if ( !isMultiplayer ) {
-		return NULL;
+	return NULL;
+}
+
+bool idGameLocal::HandleKeyEvent( int key, bool down, const char *binding, bool menuActive ) {
+	if ( !isMultiplayer || menuActive ) {
+		return false;
 	}
-	return mpGame.HandleGuiCommands( menuCommand );
+	return Etqw_UIHandleKeyEvent( key, down );
+}
+
+bool idGameLocal::HandleCharEvent( int ch, bool menuActive ) {
+	if ( !isMultiplayer || menuActive ) {
+		return false;
+	}
+	return Etqw_UIHandleCharEvent( ch );
+}
+
+bool idGameLocal::HandleMouseEvent( int dx, int dy, bool menuActive ) {
+	if ( !isMultiplayer || menuActive ) {
+		return false;
+	}
+	return Etqw_UIHandleMouseEvent( dx, dy );
+}
+
+bool idGameLocal::UsesGameMenus( void ) {
+	return Etqw_UIUsesGameMenus();
+}
+
+void idGameLocal::ShowMainMenu( void ) {
+	Etqw_UIShowMainMenu();
+}
+
+bool idGameLocal::IsMainMenuActive( void ) {
+	return Etqw_UIIsMainMenuActive();
+}
+
+void idGameLocal::DrawMainMenu( void ) {
+	Etqw_UIDrawMainMenu();
+}
+
+bool idGameLocal::HandleMainMenuEvent( int evType, int evValue, int evValue2 ) {
+	return Etqw_UIHandleMainMenuEvent( evType, evValue, evValue2 );
+}
+
+void idGameLocal::ShowLevelLoadScreen( const char *mapName ) {
+	Etqw_UIShowLevelLoadScreen( mapName );
+}
+
+void idGameLocal::MessageBox( int type, const char *title, const char *message, const char *arg ) {
+	Etqw_UIMessageBox( type, title, message, arg );
+}
+
+void idGameLocal::CloseMessageBox( void ) {
+	Etqw_UICloseMessageBox();
+}
+
+void idGameLocal::HideLevelLoadScreen( void ) {
+	Etqw_UIHideLevelLoadScreen();
+}
+
+void idGameLocal::DrawLoadScreen( void ) {
+	Etqw_UIDrawLoadScreen();
+}
+
+void idGameLocal::PreShutdown( void ) {
+	Etqw_UIShutdown();
 }
 
 /*
@@ -2665,6 +2812,9 @@ void idGameLocal::CallObjectFrameCommand( idEntity *ent, const char *frameComman
 
 	func = ent->scriptObject.GetFunction( frameCommand );
 	if ( !func ) {
+		if ( Etqw_EntityCallScriptFunction( ent, frameCommand ) ) {
+			return;
+		}
 		if ( !ent->IsType( idTestModel::Type ) ) {
 			Error( "Unknown function '%s' called for frame command on entity '%s'", frameCommand, ent->name.c_str() );
 		}
@@ -3138,6 +3288,15 @@ bool idGameLocal::SpawnEntityDef( const idDict &args, idEntity **ent, bool setDe
 	spawnArgs.GetString( "spawnclass", NULL, &spawn );
 	if ( spawn ) {
 
+		spawn = Etqw_RemapSpawnClass( spawn, spawnArgs );
+		if ( !spawn ) {
+			DPrintf( "skipping ETQW entity '%s'%s\n", classname, error.c_str() );
+			return false;
+		}
+		if ( !idStr::Icmp( spawn, "etqwModelStatic" ) ) {
+			spawnArgs.Delete( "model" );
+		}
+
 		cls = idClass::GetClass( spawn );
 		if ( !cls ) {
 			Warning( "Could not spawn '%s'.  Class '%s' not found%s.", classname, spawn, error.c_str() );
@@ -3310,6 +3469,7 @@ void idGameLocal::SpawnMapEntities( void ) {
 	num = 1;
 	inhibit = 0;
 
+	Etqw_UILoadStatus( "guis/mainmenu/loading/spawning_entities", 0 );
 	for ( i = 1 ; i < numEntities ; i++ ) {
 		mapEnt = mapFile->GetEntity( i );
 		args = mapEnt->epairs;
@@ -3323,7 +3483,11 @@ void idGameLocal::SpawnMapEntities( void ) {
 		} else {
 			inhibit++;
 		}
+		if ( i % 25 == 0 ) {
+			Etqw_UILoadStatus( "guis/mainmenu/loading/spawning_entities", idMath::FtoiFast( static_cast< float >( i ) / numEntities * 100.0f ) );
+		}
 	}
+	Etqw_UILoadStatus( "guis/mainmenu/loading/spawning_entities", 100 );
 
 	Printf( "...%i entities spawned, %i inhibited\n\n", num, inhibit );
 }
@@ -3570,7 +3734,12 @@ void idGameLocal::KillBox( idEntity *ent, bool catch_teleport ) {
 		if ( hit->IsType( idPlayer::Type ) && static_cast< idPlayer * >( hit )->IsInTeleport() ) {
 			static_cast< idPlayer * >( hit )->TeleportDeath( ent->entityNumber );
 		} else if ( !catch_teleport ) {
-			hit->Damage( ent, ent, vec3_origin, "damage_telefrag", 1.0f, INVALID_JOINT );
+			const etqwDamage_t *etqwTelefrag = Etqw_FindDamage( "damage_telefrag" );
+			if ( etqwTelefrag != NULL ) {
+				Etqw_ApplyDamage( hit, ent, ent, vec3_origin, etqwTelefrag, 1.0f, NULL );
+			} else {
+				hit->Damage( ent, ent, vec3_origin, "damage_telefrag", 1.0f, INVALID_JOINT );
+			}
 		}
 
 		if ( !gameLocal.isMultiplayer ) {
@@ -3872,7 +4041,7 @@ void idGameLocal::RadiusPushClipModel( const idVec3 &origin, const float push, c
 idGameLocal::ProjectDecal
 ===============
 */
-void idGameLocal::ProjectDecal( const idVec3 &origin, const idVec3 &dir, float depth, bool parallel, float size, const char *material, float angle ) {
+void idGameLocal::ProjectDecal( const idVec3 &origin, const idVec3 &dir, float depth, bool parallel, float size, const char *material, float angle, const idVec4 *stRect ) {
 	float s, c;
 	idMat3 axis, axistemp;
 	idFixedWinding winding;
@@ -3908,11 +4077,13 @@ void idGameLocal::ProjectDecal( const idVec3 &origin, const idVec3 &dir, float d
 
 	size *= 0.5f;
 
+	const idVec4 rect = stRect ? *stRect : idVec4( 0.0f, 0.0f, 1.0f, 1.0f );
+	const float s0 = rect.x, s1 = rect.x + rect.z, t0 = rect.y, t1 = rect.y + rect.w;
 	winding.Clear();
-	winding += idVec5( windingOrigin + ( axis * decalWinding[0] ) * size, idVec2( 1, 1 ) );
-	winding += idVec5( windingOrigin + ( axis * decalWinding[1] ) * size, idVec2( 0, 1 ) );
-	winding += idVec5( windingOrigin + ( axis * decalWinding[2] ) * size, idVec2( 0, 0 ) );
-	winding += idVec5( windingOrigin + ( axis * decalWinding[3] ) * size, idVec2( 1, 0 ) );
+	winding += idVec5( windingOrigin + ( axis * decalWinding[0] ) * size, idVec2( s1, t1 ) );
+	winding += idVec5( windingOrigin + ( axis * decalWinding[1] ) * size, idVec2( s0, t1 ) );
+	winding += idVec5( windingOrigin + ( axis * decalWinding[2] ) * size, idVec2( s0, t0 ) );
+	winding += idVec5( windingOrigin + ( axis * decalWinding[3] ) * size, idVec2( s1, t0 ) );
 	gameRenderWorld->ProjectDecalOntoWorld( winding, projectionOrigin, parallel, depth * 0.5f, declManager->FindMaterial( material ), time );
 }
 
@@ -4250,6 +4421,9 @@ idEntity *idGameLocal::SelectInitialSpawnPoint( idPlayer *player ) {
 
 	if ( !isMultiplayer || !spawnSpots.Num() ) {
 		spot.ent = FindEntityUsingDef( NULL, "info_player_start" );
+		if ( !spot.ent ) {
+			spot.ent = Etqw_SelectSpawnPoint( player->spawnArgs.GetString( "etqw_team", g_etqwTeam.GetString() ) );
+		}
 		if ( !spot.ent ) {
 			Error( "No info_player_start on map.\n" );
 		}

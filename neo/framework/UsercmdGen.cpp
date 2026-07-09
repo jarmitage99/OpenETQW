@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/async/AsyncNetwork.h"
 
 #include "framework/UsercmdGen.h"
+#include "framework/Game.h"
 
 /*
 ================
@@ -164,6 +165,10 @@ typedef enum {
 	UB_IMPULSE62,
 	UB_IMPULSE63,
 
+	UB_MODESWITCH,
+	UB_SPRINT,
+	UB_TOPHAT,
+
 	UB_MAX_BUTTONS
 } usercmdButton_t;
 
@@ -199,6 +204,23 @@ userCmdString_t	userCmdStrings[] = {
 	{ "_button5",		UB_BUTTON5 },
 	{ "_button6",		UB_BUTTON6 },
 	{ "_button7",		UB_BUTTON7 },
+	{ "_leanLeft",		UB_BUTTON5 },
+	{ "_leanRight",		UB_BUTTON6 },
+	{ "_prone",			UB_IMPULSE43 },
+	{ "_activate",		UB_IMPULSE42 },
+	{ "_useVehicle",	UB_IMPULSE40 },
+	{ "_vehicleCamera",	UB_IMPULSE41 },
+	{ "_altAttack",		UB_ZOOM },
+	{ "_reload",		UB_IMPULSE13 },
+	{ "_weapNext",		UB_IMPULSE14 },
+	{ "_weapPrev",		UB_IMPULSE15 },
+	{ "_weapon0",		UB_IMPULSE0 },
+	{ "_weapon1",		UB_IMPULSE1 },
+	{ "_weapon2",		UB_IMPULSE2 },
+	{ "_weapon3",		UB_IMPULSE3 },
+	{ "_weapon4",		UB_IMPULSE4 },
+	{ "_weapon5",		UB_IMPULSE5 },
+	{ "_weapon6",		UB_IMPULSE6 },
 
 	{ "_impulse0",		UB_IMPULSE0 },
 	{ "_impulse1",		UB_IMPULSE1 },
@@ -264,6 +286,10 @@ userCmdString_t	userCmdStrings[] = {
 	{ "_impulse61",		UB_IMPULSE61 },
 	{ "_impulse62",		UB_IMPULSE62 },
 	{ "_impulse63",		UB_IMPULSE63 },
+
+	{ "_modeswitch",	UB_MODESWITCH },
+	{ "_sprint",		UB_SPRINT },
+	{ "_tophat",		UB_TOPHAT },
 
 	{ NULL,				UB_NONE },
 };
@@ -343,6 +369,8 @@ public:
 
 	usercmd_t		GetDirectUsercmd( void );
 
+	bool			PreviewViewAngles( float angles[3] );
+
 private:
 	void			MakeCurrent( void );
 	void			InitCurrent( void );
@@ -363,20 +391,13 @@ private:
 
 	void			Key( int keyNum, bool down );
 
-	// DG: if in_allowAlwaysRunInSP is set, you can use always run or toggle run even in SP.
-	//     Why not, we're all adults here, if you run out of stamina it's your problem
-	//     (though I'll probably add another CVar to disable stamina in SP)
-	inline bool AlwaysRunAllowed() const
-	{
-		return in_allowAlwaysRunInSP.GetBool() || idAsyncNetwork::IsActive();
-	}
-
 	idVec3			viewangles;
 	int				flags;
 	int				impulse;
 
 	buttonState_t	toggled_crouch;
 	buttonState_t	toggled_run;
+	buttonState_t	toggled_sprint;
 	buttonState_t	toggled_zoom;
 
 	int				buttonState[UB_MAX_BUTTONS];
@@ -408,9 +429,8 @@ private:
 	static idCVar	in_pitchSpeed;
 	static idCVar	in_angleSpeedKey;
 	static idCVar	in_freeLook;
-	static idCVar	in_allowAlwaysRunInSP; // DG: I don't care, I'm not a cop
-	static idCVar	in_alwaysRun;
 	static idCVar	in_toggleRun;
+	static idCVar	in_toggleSprint;
 	static idCVar	in_toggleCrouch;
 	static idCVar	in_toggleZoom;
 	static idCVar	sensitivity;
@@ -427,9 +447,8 @@ idCVar idUsercmdGenLocal::in_yawSpeed( "in_yawspeed", "140", CVAR_SYSTEM | CVAR_
 idCVar idUsercmdGenLocal::in_pitchSpeed( "in_pitchspeed", "140", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT, "pitch change speed when holding down look _lookUp or _lookDown button" );
 idCVar idUsercmdGenLocal::in_angleSpeedKey( "in_anglespeedkey", "1.5", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT, "angle change scale when holding down _speed button" );
 idCVar idUsercmdGenLocal::in_freeLook( "in_freeLook", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "look around with mouse (reverse _mlook button)" );
-idCVar idUsercmdGenLocal::in_allowAlwaysRunInSP ( "in_allowAlwaysRunInSP", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "Allow always run and toggle run in Single Player as well - keep in mind you may run out of stamina!" );
-idCVar idUsercmdGenLocal::in_alwaysRun( "in_alwaysRun", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "always run (reverse _speed button) - only in MP, unless in_allowAlwaysRunInSP is set" );
-idCVar idUsercmdGenLocal::in_toggleRun( "in_toggleRun", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "pressing _speed button toggles run on/off - only in MP, unless in_allowAlwaysRunInSP is set" );
+idCVar idUsercmdGenLocal::in_toggleRun( "in_toggleRun", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "pressing _speed button toggles run on/off" );
+idCVar idUsercmdGenLocal::in_toggleSprint( "in_toggleSprint", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "pressing _sprint toggles sprinting" );
 idCVar idUsercmdGenLocal::in_toggleCrouch( "in_toggleCrouch", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "pressing _movedown button toggles player crouching/standing" );
 idCVar idUsercmdGenLocal::in_toggleZoom( "in_toggleZoom", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "pressing _zoom button toggles zoom on/off" );
 idCVar idUsercmdGenLocal::sensitivity( "sensitivity", "5", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT, "mouse view sensitivity" );
@@ -474,8 +493,8 @@ idUsercmdGenLocal::idUsercmdGenLocal( void ) {
 
 	toggled_crouch.Clear();
 	toggled_run.Clear();
+	toggled_sprint.Clear();
 	toggled_zoom.Clear();
-	toggled_run.on = in_alwaysRun.GetBool();
 
 	lastLookValuePitch = lastLookValueYaw = 0.0f;
 
@@ -571,7 +590,7 @@ Moves the local angle positions
 void idUsercmdGenLocal::AdjustAngles( void ) {
 	float	speed;
 
-	if ( toggled_run.on ^ ( in_alwaysRun.GetBool() && AlwaysRunAllowed() ) ) { // DG: always run in SP
+	if ( toggled_run.on ) {
 		speed = idMath::M_MS2SEC * USERCMD_MSEC * in_angleSpeedKey.GetFloat();
 	} else {
 		speed = idMath::M_MS2SEC * USERCMD_MSEC;
@@ -716,10 +735,14 @@ void idUsercmdGenLocal::MouseMove( void ) {
 		}
 	}
 
+	float yawScale = m_yaw.GetFloat();
+	float pitchScale = m_pitch.GetFloat();
+	game->GetSensitivity( yawScale, pitchScale );
+
 	if ( !ButtonState( UB_STRAFE ) ) {
 		// m_invertLook 2 and 3 invert looking left/right
 		float invYaw = ( m_invertLook.GetInteger() & 2 ) ? -1.0f : 1.0f;
-		viewangles[YAW] -= m_yaw.GetFloat() * mx * invYaw;
+		viewangles[YAW] -= yawScale * mx * invYaw;
 	} else {
 		cmd.rightmove = idMath::ClampChar( (int)(cmd.rightmove + strafeMx) );
 	}
@@ -727,7 +750,7 @@ void idUsercmdGenLocal::MouseMove( void ) {
 	if ( !ButtonState( UB_STRAFE ) && ( cmd.buttons & BUTTON_MLOOK ) ) {
 		// m_invertLook 1 and 3 invert looking up/down
 		float invPitch = ( m_invertLook.GetInteger() & 1 ) ? -1.0f : 1.0f;
-		viewangles[PITCH] += m_pitch.GetFloat() * my * invPitch;
+		viewangles[PITCH] += pitchScale * my * invPitch;
 	} else {
 		cmd.forwardmove = idMath::ClampChar( (int)(cmd.forwardmove - strafeMy) );
 	}
@@ -985,7 +1008,7 @@ void idUsercmdGenLocal::CmdButtons( void ) {
 	}
 
 	// check the run button
-	if ( toggled_run.on ^ ( in_alwaysRun.GetBool() && AlwaysRunAllowed() ) ) { // DG: always run in SP
+	if ( !toggled_run.on ) {
 		cmd.buttons |= BUTTON_RUN;
 	}
 
@@ -1004,6 +1027,30 @@ void idUsercmdGenLocal::CmdButtons( void ) {
 	if ( ButtonState( UB_MLOOK ) ^ in_freeLook.GetInteger() ) {
 		cmd.buttons |= BUTTON_MLOOK;
 	}
+
+	if ( ButtonState( UB_MODESWITCH ) ) {
+		cmd.flags |= UCF_MODESWITCH;
+	} else {
+		cmd.flags &= ~UCF_MODESWITCH;
+	}
+
+	if ( toggled_sprint.on ) {
+		cmd.flags |= UCF_SPRINT;
+	} else {
+		cmd.flags &= ~UCF_SPRINT;
+	}
+
+	if ( ButtonState( UB_IMPULSE42 ) ) {
+		cmd.flags |= UCF_ACTIVATE;
+	} else {
+		cmd.flags &= ~UCF_ACTIVATE;
+	}
+
+	if ( ButtonState( UB_TOPHAT ) ) {
+		cmd.flags |= UCF_TOPHAT;
+	} else {
+		cmd.flags &= ~UCF_TOPHAT;
+	}
 }
 
 /*
@@ -1017,7 +1064,7 @@ void idUsercmdGenLocal::InitCurrent( void ) {
 	memset( &cmd, 0, sizeof( cmd ) );
 	cmd.flags = flags;
 	cmd.impulse = impulse;
-	cmd.buttons |= ( in_alwaysRun.GetBool() && AlwaysRunAllowed() ) ? BUTTON_RUN : 0; // DG: always run in SP
+	cmd.buttons |= BUTTON_RUN;
 	cmd.buttons |= in_freeLook.GetBool() ? BUTTON_MLOOK : 0;
 }
 
@@ -1037,8 +1084,8 @@ void idUsercmdGenLocal::MakeCurrent( void ) {
 	if ( !Inhibited() ) {
 		// update toggled key states
 		toggled_crouch.SetKeyState( ButtonState( UB_DOWN ), in_toggleCrouch.GetBool() );
-		// DG: allow toggle run in SP (of in_allowAlwaysRun is set)
-		toggled_run.SetKeyState( ButtonState( UB_SPEED ), in_toggleRun.GetBool() && AlwaysRunAllowed() );
+		toggled_run.SetKeyState( ButtonState( UB_SPEED ), in_toggleRun.GetBool() );
+		toggled_sprint.SetKeyState( ButtonState( UB_SPRINT ), in_toggleSprint.GetBool() );
 		toggled_zoom.SetKeyState( ButtonState( UB_ZOOM ), in_toggleZoom.GetBool() );
 
 		// keyboard angle adjustment
@@ -1065,6 +1112,7 @@ void idUsercmdGenLocal::MakeCurrent( void ) {
 	} else {
 		mouseDx = 0;
 		mouseDy = 0;
+		cmd.flags &= ~( UCF_SPRINT | UCF_ACTIVATE | UCF_TOPHAT );
 	}
 
 	for ( i = 0; i < 3; i++ ) {
@@ -1118,8 +1166,8 @@ void idUsercmdGenLocal::InitForNewMap( void ) {
 
 	toggled_crouch.Clear();
 	toggled_run.Clear();
+	toggled_sprint.Clear();
 	toggled_zoom.Clear();
-	toggled_run.on = in_alwaysRun.GetBool();
 
 	Clear();
 	ClearAngles();
@@ -1363,6 +1411,27 @@ void idUsercmdGenLocal::UsercmdInterrupt( void ) {
 	cmd.sequence = com_ticNumber+1;
 
 	buffered[(com_ticNumber+1) & (MAX_BUFFERED_USERCMD-1)] = cmd;
+}
+
+bool idUsercmdGenLocal::PreviewViewAngles( float angles[3] ) {
+	if ( Inhibited() || m_smooth.GetInteger() > 1 || ButtonState( UB_STRAFE ) ) {
+		return false;
+	}
+	Mouse();
+	flags = cmd.flags;
+	impulse = cmd.impulse;
+	const float invYaw = ( m_invertLook.GetInteger() & 2 ) ? -1.0f : 1.0f;
+	const float invPitch = ( m_invertLook.GetInteger() & 1 ) ? -1.0f : 1.0f;
+	float yawScale = m_yaw.GetFloat();
+	float pitchScale = m_pitch.GetFloat();
+	game->GetSensitivity( yawScale, pitchScale );
+	angles[YAW] = viewangles[YAW] - yawScale * mouseDx * sensitivity.GetFloat() * invYaw;
+	angles[PITCH] = viewangles[PITCH];
+	if ( cmd.buttons & BUTTON_MLOOK ) {
+		angles[PITCH] += idMath::ClampFloat( -90.0f, 90.0f, pitchScale * mouseDy * sensitivity.GetFloat() * invPitch );
+	}
+	angles[ROLL] = viewangles[ROLL];
+	return true;
 }
 
 /*

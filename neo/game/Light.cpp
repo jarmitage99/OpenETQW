@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "script/Script_Thread.h"
 
 #include "Light.h"
+#include "etqw/EtqwEntities.h"
 
 /*
 ===============================================================================
@@ -158,6 +159,25 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict *args, renderLight_t 
 	args->GetBool( "noshadows", "0", renderLight->noShadows );
 	args->GetBool( "nospecular", "0", renderLight->noSpecular );
 	args->GetBool( "parallel", "0", renderLight->parallel );
+
+	renderLight->maxVisDist = args->GetFloat( "maxVisDist", "0" );
+	const char *areas = args->GetString( "areas", "" );
+	while ( *areas ) {
+		char *end;
+		const long area = strtol( areas, &end, 10 );
+		if ( end == areas ) {
+			break;
+		}
+		if ( renderLight->numAreas == 16 ) {
+			gameLocal.Warning( "light '%s' lists more than 16 areas, the others are ignored", args->GetString( "name" ) );
+			break;
+		}
+		renderLight->areas[ renderLight->numAreas++ ] = (int)area;
+		areas = end;
+	}
+	if ( Etqw_SpecLevel( args->GetString( "shadowspec", "low" ) ) > g_etqwSpec.GetInteger() ) {
+		renderLight->noShadows = true;
+	}
 
 	args->GetString( "texture", "lights/squarelight1", &texture );
 	// allow this to be NULL

@@ -574,6 +574,7 @@ try_again:
 	#endif // SDL2
 
 		context = SDL_GL_CreateContext(window);
+		R_SetThreadOwnsGLContext( context != NULL );
 
 		GLimp_SetSwapInterval( r_swapInterval.GetInteger() );
 		r_swapInterval.ClearModified();
@@ -1116,6 +1117,7 @@ void GLimp_Shutdown() {
 	if (context) {
 		SDL_GL_DeleteContext(context);
 		context = NULL;
+		R_SetThreadOwnsGLContext( false );
 	}
 
 	if (window) {
@@ -1222,7 +1224,11 @@ GLimp_ActivateContext
 =================
 */
 void GLimp_ActivateContext() {
-	common->DPrintf("TODO: GLimp_ActivateContext\n");
+#if SDL_VERSION_ATLEAST(2, 0, 0)
+	if ( SDL_GL_MakeCurrent( window, context ) != 0 ) {
+		common->Warning( "GLimp_ActivateContext: %s", SDL_GetError() );
+	}
+#endif
 }
 
 /*
@@ -1231,7 +1237,9 @@ GLimp_DeactivateContext
 =================
 */
 void GLimp_DeactivateContext() {
-	common->DPrintf("TODO: GLimp_DeactivateContext\n");
+#if SDL_VERSION_ATLEAST(2, 0, 0)
+	SDL_GL_MakeCurrent( window, NULL );
+#endif
 }
 
 /*
@@ -1247,7 +1255,6 @@ GLExtension_t GLimp_ExtensionPointer(const char *name) {
 
 void GLimp_GrabInput(int flags) {
 	if (!window) {
-		common->Warning("GLimp_GrabInput called without window");
 		return;
 	}
 #if SDL_VERSION_ATLEAST(3, 0, 0)
@@ -1293,7 +1300,7 @@ bool GLimp_SetSwapInterval( int swapInterval )
   #if SDL_VERSION_ATLEAST(3, 0, 0)
 	if ( ! SDL_GL_SetSwapInterval( swapInterval ) ) {
   #elif SDL_VERSION_ATLEAST(2, 0, 0)
-	if ( SDL_GL_SetSwapInterval( swapInterval ) < 0 ) {
+	if ( SDL_GL_SetSwapInterval( swapInterval ) < 0 && !( swapInterval < 0 && SDL_GL_SetSwapInterval( 1 ) == 0 && ( swapInterval = 1 ) ) ) {
   #endif
 		common->Warning( "SDL_GL_SetSwapInterval( %d ) not supported", swapInterval );
 		cur_swapInterval = 0;
@@ -1324,6 +1331,28 @@ bool GLimp_SetWindowResizable( bool enableResizable )
 #else
 	common->Warning( "dhewm3 must be built with SDL 2.0.5 or newer to change resizability of existing windows!" );
 	return false;
+#endif
+}
+
+void GLimp_CheckWindowSize()
+{
+#if SDL_VERSION_ATLEAST(2, 0, 0)
+	static int lastCheck;
+	const int now = Sys_Milliseconds();
+	if ( window == NULL || now - lastCheck < 500 ) {
+		return;
+	}
+	lastCheck = now;
+	int w = 0, h = 0;
+  #if SDL_VERSION_ATLEAST(3, 0, 0)
+	SDL_GetWindowSizeInPixels( window, &w, &h );
+  #else
+	SDL_GL_GetDrawableSize( window, &w, &h );
+  #endif
+	if ( w > 0 && h > 0 && ( w != glConfig.vidWidth || h != glConfig.vidHeight ) ) {
+		GLimp_UpdateWindowSize();
+		common->Printf( "window resized to %d x %d\n", glConfig.vidWidth, glConfig.vidHeight );
+	}
 #endif
 }
 

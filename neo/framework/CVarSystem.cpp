@@ -69,6 +69,7 @@ private:
 	virtual void			InternalSetBool( const bool newValue );
 	virtual void			InternalSetInteger( const int newValue );
 	virtual void			InternalSetFloat( const float newValue );
+	virtual bool			InternalIsDefaultValue( void ) const { return resetString.Cmp( value ) == 0; }
 };
 
 /*
