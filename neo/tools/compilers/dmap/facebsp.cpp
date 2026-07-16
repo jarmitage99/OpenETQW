@@ -182,7 +182,6 @@ void	FreeBspFace( bspface_t *f ) {
 SelectSplitPlaneNum
 ================
 */
-#define	BLOCK_SIZE	1024
 int SelectSplitPlaneNum( node_t *node, bspface_t *list ) {
 	bspface_t	*split;
 	bspface_t	*check;
@@ -203,6 +202,7 @@ int SelectSplitPlaneNum( node_t *node, bspface_t *list ) {
 
 	halfSize = ( node->bounds[1] - node->bounds[0] ) * 0.5f;
 	for ( int axis = 0; axis < 3; axis++ ) {
+		const float BLOCK_SIZE = dmapGlobals.blockSize[axis];
 		if ( halfSize[axis] > BLOCK_SIZE ) {
 			dist = BLOCK_SIZE * ( floor( ( node->bounds[0][axis] + halfSize[axis] ) / BLOCK_SIZE ) + 1.0f );
 		} else {

@@ -206,6 +206,19 @@ static void HashBlocksForTri( const mapTri_t *tri, int blocks[2][3] ) {
 }
 
 
+static bool		tjKeyActive = false;
+static void *	tjKey = NULL;
+
+static bool TJ_OtherKey( const optimizeGroup_t *group ) {
+	return tjKeyActive && dmapGlobals.tjunctionKey( group ) != tjKey;
+}
+
+static void TJ_AddKeys( optimizeGroup_t *groupList, idList<void *> &keys ) {
+	for ( optimizeGroup_t *group = groupList ; group ; group = group->nextGroup ) {
+		keys.AddUnique( dmapGlobals.tjunctionKey( group ) );
+	}
+}
+
 /*
 =================
 HashTriangles
@@ -228,6 +241,9 @@ void HashTriangles( optimizeGroup_t *groupList ) {
 	// bound all the triangles to determine the bucket size
 	hashBounds.Clear();
 	for ( group = groupList ; group ; group = group->nextGroup ) {
+		if ( TJ_OtherKey( group ) ) {
+			continue;
+		}
 		for ( a = group->triList ; a ; a = a->next ) {
 			hashBounds.AddPoint( a->v[0].xyz );
 			hashBounds.AddPoint( a->v[1].xyz );
@@ -252,6 +268,9 @@ void HashTriangles( optimizeGroup_t *groupList ) {
 	for ( group = groupList ; group ; group = group->nextGroup ) {
 		// don't create tjunctions against discrete surfaces (blood decals, etc)
 		if ( group->material != NULL && group->material->IsDiscrete() ) {
+			continue;
+		}
+		if ( TJ_OtherKey( group ) ) {
 			continue;
 		}
 		for ( a = group->triList ; a ; a = a->next ) {
@@ -464,7 +483,27 @@ int CountGroupListTris( const optimizeGroup_t *groupList ) {
 FixAreaGroupsTjunctions
 ==================
 */
+static void	FixAreaGroupsTjunctions_Key( optimizeGroup_t *groupList );
+
 void	FixAreaGroupsTjunctions( optimizeGroup_t *groupList ) {
+	if ( !dmapGlobals.tjunctionKey || tjKeyActive ) {
+		FixAreaGroupsTjunctions_Key( groupList );
+		return;
+	}
+	idList<void *> keys;
+	TJ_AddKeys( groupList, keys );
+	tjKeyActive = true;
+	for ( int k = 0 ; k < keys.Num() ; k++ ) {
+		if ( k ) {
+			FreeTJunctionHash();
+		}
+		tjKey = keys[k];
+		FixAreaGroupsTjunctions_Key( groupList );
+	}
+	tjKeyActive = false;
+}
+
+static void	FixAreaGroupsTjunctions_Key( optimizeGroup_t *groupList ) {
 	const mapTri_t	*tri;
 	mapTri_t		*newList;
 	mapTri_t		*fixed;
@@ -491,6 +530,9 @@ void	FixAreaGroupsTjunctions( optimizeGroup_t *groupList ) {
 	for ( group = groupList ; group ; group = group->nextGroup ) {
 		// don't touch discrete surfaces
 		if ( group->material != NULL && group->material->IsDiscrete() ) {
+			continue;
+		}
+		if ( TJ_OtherKey( group ) ) {
 			continue;
 		}
 
@@ -529,7 +571,26 @@ void	FixEntityTjunctions( uEntity_t *e ) {
 FixGlobalTjunctions
 ==================
 */
+static void	FixGlobalTjunctions_Key( uEntity_t *e );
+
 void	FixGlobalTjunctions( uEntity_t *e ) {
+	if ( !dmapGlobals.tjunctionKey ) {
+		FixGlobalTjunctions_Key( e );
+		return;
+	}
+	idList<void *> keys;
+	for ( int areaNum = 0 ; areaNum < e->numAreas ; areaNum++ ) {
+		TJ_AddKeys( e->areas[areaNum].groups, keys );
+	}
+	tjKeyActive = true;
+	for ( int k = 0 ; k < keys.Num() ; k++ ) {
+		tjKey = keys[k];
+		FixGlobalTjunctions_Key( e );
+	}
+	tjKeyActive = false;
+}
+
+static void	FixGlobalTjunctions_Key( uEntity_t *e ) {
 	mapTri_t	*a;
 	int			vert;
 	int			i;
@@ -548,6 +609,9 @@ void	FixGlobalTjunctions( uEntity_t *e ) {
 	hashBounds.Clear();
 	for ( areaNum = 0 ; areaNum < e->numAreas ; areaNum++ ) {
 		for ( group = e->areas[areaNum].groups ; group ; group = group->nextGroup ) {
+			if ( TJ_OtherKey( group ) ) {
+				continue;
+			}
 			for ( a = group->triList ; a ; a = a->next ) {
 				hashBounds.AddPoint( a->v[0].xyz );
 				hashBounds.AddPoint( a->v[1].xyz );
@@ -576,6 +640,9 @@ void	FixGlobalTjunctions( uEntity_t *e ) {
 			if ( group->material != NULL && group->material->IsDiscrete() ) {
 				continue;
 			}
+			if ( TJ_OtherKey( group ) ) {
+				continue;
+			}
 
 			for ( a = group->triList ; a ; a = a->next ) {
 				for ( vert = 0 ; vert < 3 ; vert++ ) {
@@ -587,7 +654,7 @@ void	FixGlobalTjunctions( uEntity_t *e ) {
 
 	// add all the func_static model vertexes to the hash buckets
 	// optionally inline some of the func_static models
-	if ( dmapGlobals.entityNum == 0 ) {
+	if ( dmapGlobals.entityNum == 0 && ( !tjKeyActive || !tjKey ) ) {
 		for ( int eNum = 1 ; eNum < dmapGlobals.num_entities ; eNum++ ) {
 			uEntity_t *entity = &dmapGlobals.uEntities[eNum];
 			const char *className = entity->mapEntity->epairs.GetString( "classname" );
@@ -651,6 +718,9 @@ void	FixGlobalTjunctions( uEntity_t *e ) {
 		for ( group = e->areas[areaNum].groups ; group ; group = group->nextGroup ) {
 			// don't touch discrete surfaces
 			if ( group->material != NULL && group->material->IsDiscrete() ) {
+				continue;
+			}
+			if ( TJ_OtherKey( group ) ) {
 				continue;
 			}
 

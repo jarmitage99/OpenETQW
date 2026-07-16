@@ -702,7 +702,7 @@ static side_t	*FindSideForPortal( uPortal_t *p ) {
 					continue;
 				}
 				// remove the visible hull from any other portal sides of this portal brush
-				for ( k = 0; k < orig->numsides; k++ ) {
+				for ( k = 0; k < orig->numsides && !dmapGlobals.multiSidePortals; k++ ) {
 					if ( k == j ) {
 						continue;
 					}
@@ -833,6 +833,65 @@ FindInterAreaPortals_r
 
 =================
 */
+static void FindInterAreaPortalsETQW_r( node_t *node ) {
+	if ( node->planenum != PLANENUM_LEAF ) {
+		FindInterAreaPortalsETQW_r( node->children[0] );
+		FindInterAreaPortalsETQW_r( node->children[1] );
+		return;
+	}
+	if ( node->opaque ) {
+		return;
+	}
+	int s;
+	for ( uPortal_t *p = node->portals; p; p = p->next[s] ) {
+		s = ( p->nodes[1] == node );
+		node_t *other = p->nodes[!s];
+		if ( other->opaque ) {
+			continue;
+		}
+		if ( other->area >= node->area ) {
+			continue;
+		}
+		side_t *side = FindSideForPortal( p );
+		if ( !side ) {
+			common->Warning( "portal without a material at (%s)", p->winding->GetCenter().ToString() );
+			continue;
+		}
+		idVec3 normal;
+		float dist;
+		p->winding->GetPlane( normal, dist );
+		const idPlane &sidePlane = dmapGlobals.mapPlanes[ side->planenum ];
+		int area0 = p->nodes[0]->area, area1 = p->nodes[1]->area;
+		if ( normal * sidePlane.Normal() < 0.0f ) {
+			p->winding->ReverseSelf();
+			area0 = p->nodes[1]->area;
+			area1 = p->nodes[0]->area;
+		}
+		int i;
+		for ( i = 0; i < numInterAreaPortals; i++ ) {
+			interAreaPortal_t *iap = &interAreaPortals[i];
+			if ( iap->area0 == area0 && iap->area1 == area1 && iap->side == side ) {
+				idVec3 n;
+				float d;
+				iap->w->GetPlane( n, d );
+				iap->w->AddToConvexHull( p->winding, n, 0.1f );
+				break;
+			}
+		}
+		if ( i < numInterAreaPortals ) {
+			continue;
+		}
+		if ( numInterAreaPortals >= MAX_INTER_AREA_PORTALS ) {
+			common->Error( "MAX_INTER_AREA_PORTALS" );
+		}
+		interAreaPortal_t *iap = &interAreaPortals[ numInterAreaPortals++ ];
+		iap->area0 = area0;
+		iap->area1 = area1;
+		iap->side = side;
+		iap->w = p->winding->Copy();
+	}
+}
+
 static void FindInterAreaPortals_r( node_t *node ) {
 	uPortal_t	*p;
 	int			s;
@@ -903,6 +962,7 @@ static void FindInterAreaPortals_r( node_t *node ) {
 			iap->area1 = p->nodes[0]->area;
 		}
 		iap->side = side;
+		iap->w = NULL;
 
 	}
 }
@@ -937,8 +997,16 @@ void FloodAreas( uEntity_t *e ) {
 
 	// identify all portals between areas if this is the world
 	if ( e == &dmapGlobals.uEntities[0] ) {
+		for ( int i = 0; i < numInterAreaPortals; i++ ) {
+			delete interAreaPortals[i].w;
+			interAreaPortals[i].w = NULL;
+		}
 		numInterAreaPortals = 0;
-		FindInterAreaPortals_r( e->tree->headnode );
+		if ( dmapGlobals.multiSidePortals ) {
+			FindInterAreaPortalsETQW_r( e->tree->headnode );
+		} else {
+			FindInterAreaPortals_r( e->tree->headnode );
+		}
 	}
 }
 

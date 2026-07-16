@@ -52,9 +52,8 @@ occupied leaf
 void LeakFile (tree_t *tree)
 {
 	idVec3	mid;
-	FILE	*linefile;
+	idFile	*linefile;
 	idStr	filename;
-	idStr	ospath;
 	node_t	*node;
 	int		count;
 
@@ -67,8 +66,7 @@ void LeakFile (tree_t *tree)
 	// write the points to the file
 	//
 	sprintf( filename, "%s.lin", dmapGlobals.mapFileBase );
-	ospath = fileSystem->RelativePathToOSPath( filename );
-	linefile = fopen( ospath, "w" );
+	linefile = fileSystem->OpenFileWrite( filename );
 	if ( !linefile ) {
 		common->Error( "Couldn't open %s\n", filename.c_str() );
 	}
@@ -97,14 +95,14 @@ void LeakFile (tree_t *tree)
 		}
 		node = nextnode;
 		mid = nextportal->winding->GetCenter();
-		fprintf (linefile, "%f %f %f\n", mid[0], mid[1], mid[2]);
+		linefile->Printf( "%f %f %f\n", mid[0], mid[1], mid[2] );
 		count++;
 	}
 	// add the occupant center
 	node->occupant->mapEntity->epairs.GetVector( "origin", "", mid );
 
-	fprintf (linefile, "%f %f %f\n", mid[0], mid[1], mid[2]);
+	linefile->Printf( "%f %f %f\n", mid[0], mid[1], mid[2] );
 	common->Printf ("%5i point linefile\n", count+1);
 
-	fclose (linefile);
+	fileSystem->CloseFile( linefile );
 }

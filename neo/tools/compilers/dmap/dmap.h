@@ -256,10 +256,13 @@ typedef struct {
 	bool	fullCarve;
 	bool	noModelBrushes;
 	bool	noTJunc;
+	void *	(*tjunctionKey)( const struct optimizeGroup_s *group );
 	bool	nomerge;
 	bool	noFlood;
 	bool	noClipSides;		// don't cut sides by solid leafs, use the entire thing
 	bool	noLightCarve;		// extra triangle subdivision by light frustums
+	bool	multiSidePortals;
+	int		blockSize[3];
 	shadowOptLevel_t	shadowOptLevel;
 	bool	noShadow;			// don't create optimized shadow volumes
 
@@ -312,6 +315,7 @@ node_t *AllocNode( void );
 // map.cpp
 
 bool		LoadDMapFile( const char *filename );
+bool		LoadDMapFromMapFile( idMapFile *mapFile, bool createLights );
 void		FreeOptimizeGroupList( optimizeGroup_t *groups );
 void		FreeDMapFile( void );
 
@@ -341,6 +345,7 @@ void GLS_EndScene( void );
 typedef struct {
 	int		area0, area1;
 	side_t	*side;
+	idWinding *w;
 } interAreaPortal_t;
 
 extern	interAreaPortal_t interAreaPortals[MAX_INTER_AREA_PORTALS];

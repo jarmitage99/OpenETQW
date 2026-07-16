@@ -163,6 +163,7 @@ ResetDmapGlobals
 ============
 */
 void ResetDmapGlobals( void ) {
+	dmapGlobals.tjunctionKey = NULL;
 	dmapGlobals.mapFileBase[0] = '\0';
 	dmapGlobals.dmapFile = NULL;
 	dmapGlobals.mapPlanes.Clear();
@@ -182,6 +183,8 @@ void ResetDmapGlobals( void ) {
 	dmapGlobals.noFlood = false;
 	dmapGlobals.noClipSides = false;
 	dmapGlobals.noLightCarve = false;
+	dmapGlobals.multiSidePortals = false;
+	dmapGlobals.blockSize[0] = dmapGlobals.blockSize[1] = dmapGlobals.blockSize[2] = 1024;
 	dmapGlobals.noShadow = false;
 	dmapGlobals.shadowOptLevel = SO_NONE;
 	dmapGlobals.drawBounds.Clear();

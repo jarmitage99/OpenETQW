@@ -43,17 +43,27 @@ creating a new one if needed.
 The entire list is assumed to come from the same planar primitive
 ===============
 */
+static idHashIndex				areaGroupHash;
+static idList<optimizeGroup_t *>	areaGroups;
+static idList<int>				areaGroupAreas;
+
 static void AddTriListToArea( uEntity_t *e, mapTri_t *triList, int planeNum, int areaNum, textureVectors_t *texVec ) {
 	uArea_t		*area;
 	optimizeGroup_t	*group;
-	int			i, j;
+	int			i, j, k;
 
 	if ( !triList ) {
 		return;
 	}
 
 	area = &e->areas[areaNum];
-	for ( group = area->groups ; group ; group = group->nextGroup ) {
+	const int key = areaGroupHash.GenerateKey( areaNum, planeNum );
+	group = NULL;
+	for ( k = areaGroupHash.First( key ) ; k != -1 ; k = areaGroupHash.Next( k ) ) {
+		if ( areaGroupAreas[k] != areaNum ) {
+			continue;
+		}
+		group = areaGroups[k];
 		if ( group->material == triList->material
 			&& group->planeNum == planeNum
 			&& group->mergeGroup == triList->mergeGroup ) {
@@ -79,6 +89,9 @@ static void AddTriListToArea( uEntity_t *e, mapTri_t *triList, int planeNum, int
 			}
 		}
 	}
+	if ( k == -1 ) {
+		group = NULL;
+	}
 
 	if ( !group ) {
 		group = (optimizeGroup_t *)Mem_Alloc( sizeof( *group ) );
@@ -89,6 +102,8 @@ static void AddTriListToArea( uEntity_t *e, mapTri_t *triList, int planeNum, int
 		group->nextGroup = area->groups;
 		group->texVec = *texVec;
 		area->groups = group;
+		areaGroupHash.Add( key, areaGroups.Append( group ) );
+		areaGroupAreas.Append( areaNum );
 	}
 
 	group->triList = MergeTriLists( group->triList, triList );
@@ -597,6 +612,9 @@ void PutPrimitivesInAreas( uEntity_t *e ) {
 	// allocate space for surface chains for each area
 	e->areas = (uArea_t *)Mem_Alloc( e->numAreas * sizeof( e->areas[0] ) );
 	memset( e->areas, 0, e->numAreas * sizeof( e->areas[0] ) );
+	areaGroupHash.Clear( 65536, 65536 );
+	areaGroups.Clear();
+	areaGroupAreas.Clear();
 
 	// for each primitive, clip it to the non-solid leafs
 	// and divide it into different areas

@@ -205,6 +205,8 @@ srfTriangles_t	*ShareMapTriVerts( const mapTri_t *tris ) {
 	numVerts = 0;
 	numIndexes = 0;
 
+	idHashIndex	hash( 16384, Max( 1, count * 3 ) );
+
 	for ( step = tris ; step ; step = step->next ) {
 		for ( i = 0 ; i < 3 ; i++ ) {
 			const idDrawVert	*dv;
@@ -212,12 +214,27 @@ srfTriangles_t	*ShareMapTriVerts( const mapTri_t *tris ) {
 			dv = &step->v[i];
 
 			// search for a match
-			for ( j = 0 ; j < numVerts ; j++ ) {
-				if ( MatchVert( &uTri->verts[j], dv ) ) {
-					break;
+			int lo[3], hi[3];
+			for ( int k = 0 ; k < 3 ; k++ ) {
+				lo[k] = (int)floor( dv->xyz[k] - XYZ_EPSILON * 1.01 );
+				hi[k] = (int)floor( dv->xyz[k] + XYZ_EPSILON * 1.01 );
+			}
+			j = numVerts;
+			for ( int x = lo[0] ; x <= hi[0] ; x++ ) {
+				for ( int y = lo[1] ; y <= hi[1] ; y++ ) {
+					for ( int z = lo[2] ; z <= hi[2] ; z++ ) {
+						const int key = ( x * 73856093 ) ^ ( y * 19349663 ) ^ ( z * 83492791 );
+						for ( int h = hash.First( key ) ; h != -1 ; h = hash.Next( h ) ) {
+							if ( h < j && MatchVert( &uTri->verts[h], dv ) ) {
+								j = h;
+							}
+						}
+					}
 				}
 			}
 			if ( j == numVerts ) {
+				const int key = ( (int)floor( dv->xyz[0] ) * 73856093 ) ^ ( (int)floor( dv->xyz[1] ) * 19349663 ) ^ ( (int)floor( dv->xyz[2] ) * 83492791 );
+				hash.Add( key, j );
 				numVerts++;
 				uTri->verts[j].xyz = dv->xyz;
 				uTri->verts[j].normal = dv->normal;

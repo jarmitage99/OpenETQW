@@ -510,23 +510,27 @@ LoadDMapFile
 ================
 */
 bool LoadDMapFile( const char *filename ) {
+	common->Printf( "--- LoadDMapFile ---\n" );
+	common->Printf( "loading %s\n", filename );
+
+	// load and parse the map file into canonical form
+	idMapFile *mapFile = new idMapFile();
+	if ( !mapFile->Parse(filename) ) {
+		delete mapFile;
+		common->Warning( "Couldn't load map file: '%s'", filename );
+		return false;
+	}
+	return LoadDMapFromMapFile( mapFile, true );
+}
+
+bool LoadDMapFromMapFile( idMapFile *mapFile, bool createLights ) {
 	primitive_t	*prim;
 	idBounds	mapBounds;
 	int			brushes, triSurfs;
 	int			i;
 	int			size;
 
-	common->Printf( "--- LoadDMapFile ---\n" );
-	common->Printf( "loading %s\n", filename );
-
-	// load and parse the map file into canonical form
-	dmapGlobals.dmapFile = new idMapFile();
-	if ( !dmapGlobals.dmapFile->Parse(filename) ) {
-		delete dmapGlobals.dmapFile;
-		dmapGlobals.dmapFile = NULL;
-		common->Warning( "Couldn't load map file: '%s'", filename );
-		return false;
-	}
+	dmapGlobals.dmapFile = mapFile;
 
 	dmapGlobals.mapPlanes.Clear();
 	dmapGlobals.mapPlanes.SetGranularity( 1024 );
@@ -548,7 +552,9 @@ bool LoadDMapFile( const char *filename ) {
 		ProcessMapEntity( dmapGlobals.dmapFile->GetEntity(i) );
 	}
 
-	CreateMapLights( dmapGlobals.dmapFile );
+	if ( createLights ) {
+		CreateMapLights( dmapGlobals.dmapFile );
+	}
 
 	brushes = 0;
 	triSurfs = 0;
