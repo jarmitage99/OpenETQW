@@ -14,3 +14,8 @@
 /.vs*
 
 /neo/CMakeSettings.json
+
+/game-data*
+/demo-data*
+/base/*.cfg
+!/base/default.cfg

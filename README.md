@@ -1,224 +1,78 @@
-# ABOUT
+# OpenETQW
 
-_dhewm 3_ is a _Doom 3_ GPL source port, known to work on at least Windows, Linux, macOS and FreeBSD.
+This is an attempt at creating an open-source client for Enemy Territory: Quake Wars,
+built on top of the dhewm3 source port. It reads the original game data as shipped
+and runs original maps and scripts. Multiplayer is playable, but not stable.
 
-The goal of _dhewm 3_ is bring _DOOM 3_ with the help of SDL to all suitable
-platforms.
+The original game data is required and is not included. You can extract the game data
+from your retail disc. OpenETQW also runs the demo files, so you can get those too.
 
-Bugs present in the original _DOOM 3_ will be fixed (when identified) without
-altering the original gameplay.
+This is my favorite game after Deus Ex, which is why I dedicated so much time to this. It took me years until this was in a playable state. I hope that the attention that this project brings to ETQW is used by Splash Damage to release a new title in the series. Please make it happen, please.
 
-**The official homepage is:** https://dhewm3.org
+## Requirements
 
-**Mods supported by dhewm3:** https://dhewm3.org/mods.html
+Debian/Ubuntu with:
 
-**Mod SDK for dhewm3:**  https://github.com/dhewm/dhewm3-sdk
+    $ sudo apt install build-essential cmake ninja-build libsdl2-dev libopenal-dev libcurl4-openssl-dev
 
-**The project is hosted at:** https://github.com/dhewm
+libcurl is optional, only used for server downloads. libbacktrace is also optional.
 
-**Download the latest release:** https://github.com/dhewm/dhewm3/releases/latest
+## Game data
 
-**Consult the FAQ at:** https://github.com/dhewm/dhewm3/wiki/FAQ
+Copy the retail `base/` folder into `game-data/`, so that `game-data/base`
+contains the `pak*.pk4` files, the `zpak_*.pk4` files and the `megatextures/`
+folder.
 
-**Report bugs here:** https://github.com/dhewm/dhewm3/issues
+The ETQW demo works too. Copy its `base/` folder into `demo-data/`.
 
+The `base/` folder at the root of the repo has our new custom shader
+programs and default key bindings. Do not copy the game data into it.
 
-# CHANGES
+## Building
 
-Compared to the original _DOOM 3_, the changes of _dhewm 3_ worth mentioning are:
+    $ mkdir build && cd build
+    $ cmake ../neo -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DD3XP=OFF -DDEDICATED=OFF -DCMAKE_CXX_FLAGS=-DNDEBUG -DCMAKE_C_FLAGS=-DNDEBUG
+    $ ninja
 
-- 64-bit port
-- SDL for low-level OS support, OpenGL and input handling
-- OpenAL for audio output, all OS-specific audio backends are gone
-- OpenAL EFX for EAX reverb effects (read: EAX-like sound effects on all platforms/hardware)
-- Gamepad support
-    - *Rumble* is currently **not** supported
-- Better support for widescreen (and arbitrary display resolutions)
-- A portable build system based on CMake
-- (Cross-)compilation with MinGW-w64
-- An **advanced**, mod-independent **settings menu** (opened with `F10` by default)
+## Running
 
-See [Changelog.md](./Changelog.md) for a more complete changelog.
+With the retail data:
 
+    $ ./build/openetqw +set fs_basepath /path/to/game-data/ +set fs_devpath /path/to/base
 
-# GENERAL NOTES
+With the demo data:
 
-## Game data and patching
+    $ ./build/openetqw +set fs_basepath /path/to/demo-data/ +set fs_devpath /path/to/base
 
-This source release does not contain any game data, the game data is still
-covered by the original EULA and must be obeyed as usual.
+## Multiplayer
 
-You must patch the game to the latest version (1.3.1). See the FAQ for details, including
-how to get the game data from Steam on Linux or OSX.
+It works, but only among OpenETQW clients. You cant play with the original clients.
 
-Note that the original _Doom 3_ and _Doom 3: Resurrection of Evil_ (together with
-_DOOM 3: BFG Edition_, which is *not* supported by dhewm3) are available from the Steam Store at
+To run:
 
-https://store.steampowered.com/app/208200/DOOM_3/
+    $ ./openetqw +set bot_minClients 8 +spawnServer valley
+    $ ./openetqw +connect 192.168.1.20
 
-See https://dhewm3.org/#how-to-install for game data installation instructions.
+Dedicated server:
 
-## Configuration
+    $ ./openetqw +set net_serverDedicated 1 +set si_maxPlayers 12 +spawnServer valley
 
-See [Configuration.md](./Configuration.md) for dhewm3-specific configuration, especially for 
-using gamepads or the **new settings menu**.
+## Thanks
 
-## Compiling
+Without legends from the id tech community like:
 
-The build system is based on CMake: http://cmake.org/
+- caedes
+- Robert Beckebans
+- motorsep
+- jmarshall
 
-Required libraries are not part of the tree. These are:
+This project would not have been possible. Respect.
 
-- OpenAL (OpenAL Soft required, Creative's and Apple's versions are made of fail)
-- SDL v1.2 or 2.0 (2.0 recommended)
-- libcurl (optional, required for server downloads)
-- Optionally, on non-Windows: libbacktrace (usually linked statically)
-  - sometimes (e.g. on debian-based distros like Ubuntu) it's part of libgcc (=> always available),
-    sometimes (e.g. Arch Linux, openSUSE) it's in a separate package
-  - If this is available, dhewm3 prints more useful backtraces if it crashes
+This port is based on [dhewm3](https://dhewm3.org), which is based on the
+Doom 3 source code that id Software released under the GPL. `Changelog.md` lists
+the changes in dhewm3. Splash Damage made Enemy Territory: Quake Wars.
 
-For **UNIX-like systems**, these libraries need to be installed (including the
-developer files). It is recommended to use the software management tools of
-your OS (apt, dnf, portage, BSD ports, [Homebrew for macOS](http://brew.sh), ...).
-
-For **Windows**, there are three options:
-
-- Use the provided binaries (recommended, see below)
-- Compile these libraries yourself
-- Use [vcpkg](https://vcpkg.io/) to install the dependencies
-    - Remember to set `CMAKE_TOOLCHAIN_FILE` as described in their [Getting Started Guide](https://vcpkg.io/en/getting-started.html)
-
-Create a distinct build folder outside of this source repository and issue
-the cmake command there, pointing it at the neo/ folder from this repository:
-
-`cmake /path/to/repository/neo`
-
-**macOS** users need to point CMake at OpenAL Soft (better solutions welcome):
-
-`cmake -DOPENAL_LIBRARY=/usr/local/opt/openal-soft/lib/libopenal.dylib -DOPENAL_INCLUDE_DIR=/usr/local/opt/openal-soft/include /path/to/repository/neo`
-
-Newer versions of Homebrew install openal-soft to another directory, so use this instead:
-
-`cmake -DOPENAL_LIBRARY="/opt/homebrew/opt/openal-soft/lib/libopenal.dylib" -DOPENAL_INCLUDE_DIR="/opt/homebrew/opt/openal-soft/include" /path/to/repo/neo`
-
-### Compiling example using Ubuntu
-
-Should be the same for Debian and other Debian-derivatives, but apart from the first step (installing
-build dependecies) it should be the same on other Linux distros and even other UNIX-likes in general.
-
-Open a terminal and follow these steps:
-
-* Install build dependencies:  
-  `sudo apt install git cmake build-essential libsdl2-dev libopenal-dev libcurl4-openssl-dev`  
-    - The build-essential package on Debian/Ubuntu/... installs some basics for compiling code
-      like GCC (incl. g++), GNU Make and the glibc development package
-    - Instead of libcurl4-openssl-dev, other libcurl*-dev packages should also work - or none at all, curl is optional.
-    - Not strictly necessary, but I recommend making libbacktrace available. On distributions not
-      based on Debian, you may have to manually install some kind of libbacktrace development package.
-* Use git to get the code from Github (alternatively you can also download the code as an archive and extract that):  
-  `git clone https://github.com/dhewm/dhewm3.git`
-* Change into the dhewm3 directory, create a directory to build in and change into the build directory:  
-  `cd dhewm3` then `mkdir build` then `cd build`
-* Create a Makefile with CMake: `cmake ../neo/`
-    - You can set different options for CMake with arguments like `-DDEDICATED=ON` (to enable the dedicated server).
-      You can show a list of supported options by running `cmake -LH ../neo/`. You can run CMake again
-      with another `-DFOO=BAR` option to change that option (previously set options are remembered,
-      unless you remove all contents of the build/ dir).
-    - You could also install the **cmake-qt-gui** package and run `cmake-gui ../neo/`, which will let
-      you configure the build in a GUI instead of using `-D` commandline-arguments.
-* Compile dhewm3: `make -j8`
-    - `-j8` specifies the number of compiler processes to run in parallel (8 in this example),
-      it makes sense to use the number of CPU threads (or cores) in your system.
-
-When all steps are done and no errors occurred, you should be able to run dhewm3 right there, like:  
-`./dhewm3 +set fs_basepath /path/to/your/doom3/`  
-*Replace `/path/to/your/doom3/` with the path to your Doom3 installation (that contains `base/` with
-`pak000.pk4` to `pak008.pk4`)*
-
-### Using the provided Windows binaries
-
-Get a clone of the latest binaries here: https://github.com/dhewm/dhewm3-libs
-
-There are two subfolders:
-
-- 32-bit binaries are located in `i686-w64-mingw32`
-- 64-bit binaries are located in `x86_64-w64-mingw32`
-
-Issue the appropriate command from the build folder, for example (for VS2019 and 32bit):
-
-`cmake -G "Visual Studio 16 2019" -A Win32 -DDHEWM3LIBS=/path/to/dhewm3-libs/i686-w64-mingw32 /path/to/repository/neo`
-
-For 64bit dhewm3 binaries, use `-A x64` and `/path/to/dhewm3-libs/x86_64-w64-mingw32` instead (note that the official dhewm3 binaries for Windows are 32bit).  
-For Visual Studio 2022 it's `"Visual Studio 17 2022"`.
-
-For 32bit MinGW use:
-`cmake -G "MinGW Makefiles" -DDHEWM3LIBS=/path/to/dhewm3-libs/i686-w64-mingw32 /path/to/repository/neo`
-
-The binaries are compatible with MinGW-w64 and all MSVC versions.
-
-### Cross-compiling
-
-For cross-compiling, a CMake Toolchain file is required.
-
-For the MinGW-w64 toolchain `i686-w64-mingw32` on Ubuntu 12.04, it looks like:
-
-```
-set(CMAKE_SYSTEM_NAME Windows)
-set(CMAKE_SYSTEM_PROCESSOR i686)
-
-set(CMAKE_C_COMPILER i686-w64-mingw32-gcc)
-set(CMAKE_CXX_COMPILER i686-w64-mingw32-g++)
-set(CMAKE_RC_COMPILER i686-w64-mingw32-windres)
-
-set(CMAKE_FIND_ROOT_PATH /usr/i686-w64-mingw32)
-
-set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
-set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
-set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
-```
-
-Then point CMake at your toolchain file:
-`cmake -DCMAKE_TOOLCHAIN_FILE=/path/to/Toolchain.cmake -DDHEWM3LIBS=/path/to/dhewm3-libs/i686-w64-mingw32 /path/to/repository/neo`
-
-**NOTE:** The `DHEWM3LIBS` path must be an **absolute path**, i.e. it must start with `/`!
-
-If you want to build for x86_64 aka AMD64 aka x64, replace all instances of `i686`
-in the toolchain file with `x86_64`.
-
-## Contributing
-
-Contributions in the form of Pull Requests or by creating (meaningful) bugreports are welcome!
-
-But please note that **only human-written code** is accepted for dhewm3.
-
-#### Do not submit code developed with the assistance of generative "AI"!
-
-... like Microsoft Copilot, Anthropic Claude, ChatGPT, etc.
-
-Don't generate bugreports/issues or comments with "AI" either.
-
-Doing it anyway may get you banned from this project.
-
-This is not open for discussion.
-
-## Back End Rendering of Stencil Shadows
-
-The Doom 3 GPL source code release **did** not include functionality enabling rendering
-of stencil shadows via the "depth fail" method, a functionality commonly known as
-"Carmack's Reverse".  
-It has been restored in dhewm3 1.5.1 after Creative Labs' [patent](https://patents.google.com/patent/US6384822B1/en)
-finally expired.
-
-Note that this did not change the visual appearance of the game, and didn't seem to
-make a noticeable performance difference (on halfway-recent hardware) either.
-
-## MayaImport
-
-The code for our Maya export plugin is included, if you are a Maya licensee
-you can obtain the SDK from Autodesk.
-
-
-# LICENSE
+## License
 
 See COPYING.txt for the GNU GENERAL PUBLIC LICENSE
 
@@ -226,7 +80,7 @@ ADDITIONAL TERMS:  The Doom 3 GPL Source Code is also subject to certain additio
 
 EXCLUDED CODE:  The code described below and contained in the Doom 3 GPL Source Code release is not part of the Program covered by the GPL and is expressly excluded from its terms.  You are solely responsible for obtaining from the copyright holder a license for such code and complying with the applicable license terms.
 
-## Dear ImGui
+### Dear ImGui
 
 neo/libs/imgui/*
 
@@ -252,7 +106,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## PropTree
+### PropTree
 
 neo/tools/common/PropTree/*
 
@@ -274,7 +128,7 @@ modified is included with the above copyright notice.
 If you use this code, drop me an email.  I'd like to know if you find the code
 useful.
 
-## Base64 implementation
+### Base64 implementation
 
 neo/idlib/Base64.cpp
 
@@ -309,7 +163,7 @@ STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-## miniz
+### miniz
 
 src/framework/miniz/*
 
@@ -338,7 +192,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-## IO on .zip files using minizip
+### IO on .zip files using minizip
 
 src/framework/minizip/*
 
@@ -366,7 +220,7 @@ freely, subject to the following restrictions:
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
 
-## MD4 Message-Digest Algorithm
+### MD4 Message-Digest Algorithm
 
 neo/idlib/hashing/MD4.cpp
 
@@ -391,7 +245,7 @@ without express or implied warranty of any kind.
 These notices must be retained in any copies of any part of this
 documentation and/or software.
 
-## MD5 Message-Digest Algorithm
+### MD5 Message-Digest Algorithm
 
 neo/idlib/hashing/MD5.cpp
 
@@ -400,13 +254,13 @@ The algorithm is due to Ron Rivest.  This code was
 written by Colin Plumb in 1993, no copyright is claimed.
 This code is in the public domain; do with it what you wish.
 
-## CRC32 Checksum
+### CRC32 Checksum
 
 neo/idlib/hashing/CRC32.cpp
 
 Copyright (C) 1995-1998 Mark Adler
 
-## stb_image and stb_vorbis
+### stb_image and stb_vorbis
 
 neo/renderer/stb_image.h
 neo/sound/stb_vorbis.h
@@ -419,7 +273,7 @@ Copyright (c) 2017 Sean Barrett
 
 Released under MIT License and Unlicense (Public Domain)
 
-## Brandelf utility
+### Brandelf utility
 
 neo/sys/linux/setup/brandelf.c
 
@@ -451,7 +305,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 `$FreeBSD: src/usr.bin/brandelf/brandelf.c,v 1.16 2000/07/02 03:34:08 imp Exp $`
 
-## makeself - Make self-extractable archives on Unix
+### makeself - Make self-extractable archives on Unix
 
 neo/sys/linux/setup/makeself/*, neo/sys/linux/setup/makeself/README
 Copyright (c) Stéphane Peter

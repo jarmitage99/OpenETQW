@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2021 Kevin Degeling -->
+
+<component type="desktop">
+  <id>org.openetqw.OpenETQW</id>
+  <name>OpenETQW</name>
+  <summary>Open-source client for Enemy Territory: Quake Wars</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0</project_license>
+
+  <launchable type="desktop-id">org.openetqw.OpenETQW.desktop</launchable>
+
+  <description>
+    <p>OpenETQW is an open-source client for Enemy Territory: Quake Wars, built on top of the dhewm3 source port. It reads the original game data as shipped and runs the original maps and scripts. Multiplayer is playable, but not stable.</p>
+    <p>The original game data is required and is not included. OpenETQW also runs the demo files.</p>
+  </description>
+
+  <content_rating type="oars-1.1">
+    <content_attribute id="violence-realistic">intense</content_attribute>
+    <content_attribute id="violence-bloodshed">intense</content_attribute>
+    <content_attribute id="violence-desecration">intense</content_attribute>
+    <content_attribute id="social-chat">intense</content_attribute>
+    <content_attribute id="social-audio">intense</content_attribute>
+  </content_rating>
+</component>
+

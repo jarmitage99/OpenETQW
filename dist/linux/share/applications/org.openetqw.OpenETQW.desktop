@@ -1,0 +1,10 @@
+[Desktop Entry]
+Comment=Open-source client for Enemy Territory: Quake Wars
+Categories=Game;Shooter;
+Exec=openetqw
+Icon=org.openetqw.OpenETQW
+Name=OpenETQW
+StartupNotify=true
+Terminal=false
+Type=Application
+Keywords=etqw;quake;first;person;shooter;multiplayer;

@@ -12,7 +12,6 @@ project(dhewm3)
 # SDK				-D_D3SDK
 
 # don't add these as options, but document them?
-# IDNET_HOST		-DIDNET_HOST=\\"%s\\"' % IDNET_HOST
 # DEBUG_MEMORY		-DID_DEBUG_MEMORY', '-DID_REDIRECT_NEWDELETE
 # LIBC_MALLOC		-DUSE_LIBC_MALLOC=0
 # ID_NOLANADDRESS	-DID_NOLANADDRESS
@@ -42,7 +41,7 @@ else()
 	set(CMAKE_SKIP_RPATH ON CACHE BOOL "Skip RPATH" FORCE)
 endif()
 
-set(DHEWM3BINARY "dhewm3")
+set(DHEWM3BINARY "openetqw")
 
 include(CheckCXXCompilerFlag)
 include(GNUInstallDirs OPTIONAL RESULT_VARIABLE GNUINSTALLDIRS)
@@ -146,6 +145,8 @@ else()
 endif()
 
 add_definitions(-DD3_OSTYPE="${os}" -DD3_SIZEOFPTR=${CMAKE_SIZEOF_VOID_P})
+
+add_definitions(-DUSE_LIBC_MALLOC=1)
 
 if(MSVC)
 	# for MSVC D3_ARCH is set in code (in neo/sys/platform.h)
@@ -596,8 +597,8 @@ if(GNUINSTALLDIRS MATCHES "NOTFOUND")
 endif()
 
 set(bindir		"${CMAKE_INSTALL_FULL_BINDIR}")
-set(libdir		"${CMAKE_INSTALL_FULL_LIBDIR}/dhewm3")
-set(datadir		"${CMAKE_INSTALL_FULL_DATADIR}/dhewm3")
+set(libdir		"${CMAKE_INSTALL_FULL_LIBDIR}/openetqw")
+set(datadir		"${CMAKE_INSTALL_FULL_DATADIR}/openetqw")
 
 configure_file(
 	"${CMAKE_SOURCE_DIR}/config.h.in"
@@ -625,7 +626,20 @@ set(src_renderer
 	renderer/Image_program.cpp
 	renderer/Interaction.cpp
 	renderer/Material.cpp
+	renderer/MaterialETQW.cpp
 	renderer/MegaTexture.cpp
+	renderer/MegaTextureETQW.cpp
+	renderer/SurfaceTypeMap.cpp
+	renderer/tr_moc.cpp
+	renderer/tr_dither.cpp
+	renderer/tr_stuff.cpp
+	renderer/tr_smp.cpp
+	renderer/tr_ambientcube.cpp
+	renderer/tr_sunshadow.cpp
+	renderer/tr_etqwpost.cpp
+	renderer/tr_etqwatmosphere.cpp
+	renderer/tr_etqwsmoke.cpp
+	renderer/tr_gputime.cpp
 	renderer/Model.cpp
 	renderer/ModelDecal.cpp
 	renderer/ModelManager.cpp
@@ -645,6 +659,7 @@ set(src_renderer
 	renderer/RenderWorld.cpp
 	renderer/RenderWorld_demo.cpp
 	renderer/RenderWorld_load.cpp
+	renderer/RenderWorld_loadb.cpp
 	renderer/RenderWorld_portals.cpp
 	renderer/VertexCache.cpp
 	renderer/draw_arb2.cpp
@@ -670,6 +685,19 @@ set(src_renderer
 	renderer/stblib_impls.c
 )
 
+if(cpu STREQUAL "x86_64" AND NOT MSVC)
+	set(src_moc
+		libs/moc/MaskedOcclusionCulling.cpp
+		libs/moc/MaskedOcclusionCullingAVX2.cpp
+		libs/moc/MaskedOcclusionCullingAVX512.cpp
+		libs/moc/CullingThreadpool.cpp
+	)
+	set_source_files_properties(libs/moc/MaskedOcclusionCulling.cpp libs/moc/CullingThreadpool.cpp PROPERTIES COMPILE_FLAGS "-msse4.1")
+	set_source_files_properties(libs/moc/MaskedOcclusionCullingAVX2.cpp libs/moc/MaskedOcclusionCullingAVX512.cpp PROPERTIES COMPILE_FLAGS "-mavx2 -mfma -msse4.1")
+	set(src_renderer ${src_renderer} ${src_moc})
+	add_definitions(-DUSE_MOC=1)
+endif()
+
 always_optimize_sourcefile(renderer/stblib_impls.c)
 
 # I'm a bit sloppy with headers and just glob them in..
@@ -694,6 +722,8 @@ set(src_framework
 	framework/DeclEntityDef.cpp
 	framework/DeclFX.cpp
 	framework/DeclManager.cpp
+	framework/DeclBinary.cpp
+	framework/DeclTemplate.cpp
 	framework/DeclParticle.cpp
 	framework/DeclPDA.cpp
 	framework/DeclSkin.cpp
@@ -729,6 +759,9 @@ set(src_cm
 	cm/CollisionModel_contents.cpp
 	cm/CollisionModel_debug.cpp
 	cm/CollisionModel_files.cpp
+	cm/CollisionModel_filesb.cpp
+	cm/CollisionModel_etqw.cpp
+	cm/CollisionModel_surfacetype.cpp
 	cm/CollisionModel_load.cpp
 	cm/CollisionModel_rotate.cpp
 	cm/CollisionModel_trace.cpp
@@ -788,6 +821,9 @@ set(src_renderbump
 )
 
 add_globbed_headers(src_renderbump "tools/compilers/renderbump")
+
+file(GLOB src_ja CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/ja/*.cpp")
+add_globbed_headers(src_ja "tools/ja")
 
 set(src_snd
 	sound/snd_cache.cpp
@@ -876,6 +912,7 @@ set(src_idlib
 	idlib/MapFile.cpp
 	idlib/CmdArgs.cpp
 	idlib/Token.cpp
+	idlib/TokenCache.cpp
 	idlib/Base64.cpp
 	idlib/Timer.cpp
 	idlib/Heap.cpp
@@ -912,6 +949,140 @@ endif()
 
 
 set(src_game
+	game/etqw/EtqwEntities.cpp
+	game/etqw/EtqwAor.cpp
+	game/etqw/EtqwInventory.cpp
+	game/etqw/EtqwWeapon.cpp
+	game/etqw/EtqwAtmosphere.cpp
+	game/etqw/EtqwPrecipitation.cpp
+	game/etqw/EtqwDecals.cpp
+	game/etqw/EtqwVehicle.cpp
+	game/etqw/EtqwDesecrator.cpp
+	game/etqw/EtqwAircraft.cpp
+	game/etqw/EtqwWater.cpp
+	game/etqw/EtqwVehicleSound.cpp
+	game/etqw/EtqwWakes.cpp
+	game/etqw/EtqwJetPack.cpp
+	game/etqw/EtqwWalker.cpp
+	game/etqw/EtqwIK.cpp
+	game/etqw/EtqwVehicleView.cpp
+	game/etqw/EtqwScript.cpp
+	game/etqw/EtqwScriptSys.cpp
+	game/etqw/EtqwTeams.cpp
+	game/etqw/EtqwRules.cpp
+	game/etqw/EtqwTasks.cpp
+	game/etqw/EtqwSpawn.cpp
+	game/etqw/EtqwPlayer.cpp
+	game/etqw/EtqwPlayerEvents.cpp
+	game/etqw/EtqwStance.cpp
+	game/etqw/EtqwEvents2.cpp
+	game/etqw/EtqwEvents3.cpp
+	game/etqw/EtqwDeploy.cpp
+	game/etqw/EtqwDrone.cpp
+	game/etqw/EtqwVehicleWeapon.cpp
+	game/etqw/EtqwPathing.cpp
+	game/etqw/EtqwPhysicsSimple.cpp
+	game/etqw/EtqwWeaponScript.cpp
+	game/etqw/EtqwDamage.cpp
+	game/etqw/EtqwBots.cpp
+	game/etqw/EtqwHud.cpp
+	game/etqw/EtqwMenus.cpp
+	game/etqw/EtqwProficiency.cpp
+	game/etqw/EtqwRequirements.cpp
+	game/etqw/EtqwBotBrain.cpp
+	game/etqw/EtqwAAS.cpp
+	game/etqw/EtqwClasses.cpp
+	game/etqw/EtqwBotWorld.cpp
+	game/etqw/EtqwEntityEvents.cpp
+	game/etqw/EtqwGenericDecl.cpp
+	game/etqw/EtqwTeleporter.cpp
+	game/etqw/EtqwTurret.cpp
+	game/etqw/EtqwUsable.cpp
+	game/etqw/EtqwDisguise.cpp
+	game/etqw/EtqwFireTeams.cpp
+	game/etqw/EtqwVotes.cpp
+	game/etqw/EtqwAdmin.cpp
+	game/etqw/EtqwInterpolate.cpp
+	game/etqw/script/Script_Interface.cpp
+	game/etqw/script/Script_Event.cpp
+	game/etqw/script/Script_Program.cpp
+	game/etqw/script/Script_Compiler.cpp
+	game/etqw/script/Script_Interpreter.cpp
+	game/etqw/script/Script_Thread.cpp
+	game/etqw/script/Script_ScriptObject.cpp
+	game/etqw/script/Script_Helper.cpp
+	game/etqw/ui/Callable.cpp
+	game/etqw/ui/Color.cpp
+	game/etqw/ui/CrosshairInfo.cpp
+	game/etqw/ui/DeclGUI.cpp
+	game/etqw/ui/DeclGUITheme.cpp
+	game/etqw/ui/DeclRadialMenu.cpp
+	game/etqw/ui/HudModule.cpp
+	game/etqw/ui/LimboProperties.cpp
+	game/etqw/ui/PlayerIcon.cpp
+	game/etqw/ui/PlayerProperties.cpp
+	game/etqw/ui/Properties.cpp
+	game/etqw/ui/UIBinder.cpp
+	game/etqw/ui/UICameraMD5.cpp
+	game/etqw/ui/UICinematic.cpp
+	game/etqw/ui/UICreditScroll.cpp
+	game/etqw/ui/UICrosshairInfo.cpp
+	game/etqw/ui/UIEdit.cpp
+	game/etqw/ui/UIEditW.cpp
+	game/etqw/ui/UIIconNotification.cpp
+	game/etqw/ui/UILayout.cpp
+	game/etqw/ui/UIList.cpp
+	game/etqw/ui/UIList_Script.cpp
+	game/etqw/ui/UIMarquee.cpp
+	game/etqw/ui/UINews.cpp
+	game/etqw/ui/UIObject.cpp
+	game/etqw/ui/UIObjectScriptState.cpp
+	game/etqw/ui/UIProgress.cpp
+	game/etqw/ui/UIRadialMenu.cpp
+	game/etqw/ui/UIRenderWorld.cpp
+	game/etqw/ui/UISlider.cpp
+	game/etqw/ui/UITimeline.cpp
+	game/etqw/ui/UIWindow.cpp
+	game/etqw/ui/UIWindow_Script.cpp
+	game/etqw/ui/UTF8.cpp
+	game/etqw/ui/UiCompat.cpp
+	game/etqw/ui/UiCvars.cpp
+	game/etqw/ui/UiDeviceContext.cpp
+	game/etqw/ui/UiGame.cpp
+	game/etqw/ui/UiScriptGui.cpp
+	game/etqw/ui/UiSurfaceGui.cpp
+	game/etqw/ui/UiGlueGame.cpp
+	game/etqw/ui/UiChat.cpp
+	game/etqw/ui/UiGluePlayer.cpp
+	game/etqw/ui/UiLists.cpp
+	game/etqw/ui/UiListsGame.cpp
+	game/etqw/ui/SDNetProperties.cpp
+	game/etqw/ui/SDNetManager.cpp
+	game/etqw/ui/DemoProperties.cpp
+	game/etqw/ui/AdminProperties.cpp
+	game/etqw/ui/UpdateProperties.cpp
+	game/etqw/ui/UiGlueDeploy.cpp
+	game/etqw/ui/UiGlueHudRender.cpp
+	game/etqw/ui/UiGlueHooks.cpp
+	game/etqw/ui/CommandMapInfo.cpp
+	game/etqw/ui/CommandMapPost.cpp
+	game/etqw/ui/UiKeys.cpp
+	game/etqw/ui/UserInterfaceExpressions.cpp
+	game/etqw/ui/UserInterfaceLocal.cpp
+	game/etqw/ui/UserInterfaceLocal_Eval.cpp
+	game/etqw/ui/UserInterfaceLocal_Script.cpp
+	game/etqw/ui/UserInterfaceLocal_Script_Game.cpp
+	game/etqw/ui/UserInterfaceManagerLocal.cpp
+	game/etqw/ui/UserInterfaceScript.cpp
+	game/etqw/ui/UserInterfaceTypes.cpp
+	game/etqw/ui/WLexer.cpp
+	game/etqw/ui/WStr.cpp
+	game/etqw/ui/WToken.cpp
+	game/etqw/ui/WayPointManager.cpp
+	game/etqw/ui/Winding2D.cpp
+	game/bse/BSE_Decl.cpp
+	game/bse/BSE_Entity.cpp
+	game/bse/BSE_Runtime.cpp
 	game/AF.cpp
 	game/AFEntity.cpp
 	game/Actor.cpp
@@ -978,6 +1149,8 @@ set(src_game
 	game/physics/Physics_Parametric.cpp
 	game/physics/Physics_Player.cpp
 	game/physics/Physics_RigidBody.cpp
+	game/physics/Physics_RigidBodyMultiple.cpp
+	game/physics/Physics_SimpleRigidBody.cpp
 	game/physics/Physics_Static.cpp
 	game/physics/Physics_StaticMulti.cpp
 	game/physics/Push.cpp
@@ -1080,6 +1253,7 @@ set(src_core
 	${src_aas}
 	${src_roq}
 	${src_renderbump}
+	${src_ja}
 	${src_snd}
 	${src_ui}
 	${src_tools}
