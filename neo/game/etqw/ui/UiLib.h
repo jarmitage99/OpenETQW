@@ -23,7 +23,11 @@
 
 #include <wchar.h>
 #include <limits.h>
+#ifdef _WIN32
+#include <malloc.h>
+#else
 #include <alloca.h>
+#endif
 #include <wctype.h>
 
 #define P_MEMBER_SELECTION_POINTER	P_POINTERREF

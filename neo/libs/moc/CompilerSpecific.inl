@@ -80,14 +80,22 @@ FORCE_INLINE unsigned long find_clear_lsb( unsigned int* mask )
 // RB: renamed to avoid conflict with C++17 aligned_alloc used by VMA
 FORCE_INLINE void* moc_aligned_alloc( size_t alignment, size_t size )
 {
+#ifdef _WIN32
+	return _aligned_malloc( size, alignment );
+#else
 	void* ret;
 	posix_memalign( &ret, alignment, size );
 	return ret;
+#endif
 }
 
 FORCE_INLINE void moc_aligned_free( void* ptr )
 {
+#ifdef _WIN32
+	_aligned_free( ptr );
+#else
 	free( ptr );
+#endif
 }
 
 FORCE_INLINE void cpuidex( int cpuinfo[4], int function, int subfunction )
