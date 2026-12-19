@@ -697,6 +697,10 @@ void idRenderSystemLocal::BeginFrame( int windowWidth, int windowHeight ) {
 	// determine which back end we will use
 	SetBackEndRenderer();
 
+	if ( frameData->cmdHead->next ) {
+		R_ClearCommandChain();
+	}
+
 	guiModel->Clear();
 
 	// for the larger-than-window tiled rendering screenshots

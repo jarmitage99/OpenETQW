@@ -254,6 +254,7 @@ void idGameEdit::ParseSpawnArgsToRenderEntity( const idDict *args, renderEntity_
 	if ( temp[0] != '\0' ) {
 		modelDef = static_cast<const idDeclModelDef *>( declManager->FindType( DECL_MODELDEF, temp, false ) );
 		if ( modelDef ) {
+			modelDef->Touch();
 			renderEntity->hModel = modelDef->ModelHandle();
 		}
 		if ( !renderEntity->hModel ) {
