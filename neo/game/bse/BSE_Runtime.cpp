@@ -158,9 +158,6 @@ void rvBSE::SpawnParticle( int segmentIndex, float t, float spawnFraction ) {
 	p.life = BSE_RandomRange( random, pt.duration );
 	p.frameSeed = random.RandomInt( 0x7fff );
 	FrameAt( t, p.origin, p.axis );
-	if ( seg.orientateIdentity ) {
-		p.axis.Identity();
-	}
 
 	p.position = pt.parms[BSE_PARM_POSITION].start.Sample( 3, random ).ToVec3();
 	p.velocity = pt.parms[BSE_PARM_VELOCITY].start.Sample( 3, random ).ToVec3();
@@ -283,7 +280,7 @@ void rvBSE::EvaluateParticle( bseParticle_t &p, float t ) const {
 	idMat3 ax;
 	if ( seg.locked ) {
 		org = curOrigin;
-		ax = seg.orientateIdentity ? mat3_identity : curAxis;
+		ax = curAxis;
 	} else {
 		org = p.origin;
 		ax = p.axis;
@@ -346,9 +343,9 @@ void rvBSE::EvaluateParticle( bseParticle_t &p, float t ) const {
 
 	if ( pt.type == PTYPE_ORIENTED || pt.type == PTYPE_MODEL || pt.type == PTYPE_ORIENTEDLINKED || pt.type == PTYPE_DEBRIS ) {
 		idAngles angles( p.rotate[0] * 360.0f, p.rotate[1] * 360.0f, p.rotate[2] * 360.0f );
-		p.worldAxis = angles.ToMat3() * ax;
+		p.worldAxis = angles.ToMat3() * ( seg.orientateIdentity ? mat3_identity : ax );
 	} else {
-		p.worldAxis = ax;
+		p.worldAxis = seg.orientateIdentity ? mat3_identity : ax;
 	}
 }
 
@@ -1063,12 +1060,12 @@ void rvBSE::BuildModel( idRenderModel *model, const idVec3 &modelOrigin, const r
 					const float angle = p.rotate[0] * idMath::TWO_PI;
 					float sa, ca;
 					idMath::SinCos( angle, sa, ca );
-					const idVec3 left = ( viewLeft * ca + viewUp * sa ) * p.size[0];
-					const idVec3 up = ( viewUp * ca - viewLeft * sa ) * p.size[1];
-					xyz[0] = pos - left + up;
-					xyz[1] = pos + left + up;
-					xyz[2] = pos - left - up;
-					xyz[3] = pos + left - up;
+					const idVec3 right = ( viewUp * sa - viewLeft * ca ) * p.size[0];
+					const idVec3 up = ( viewUp * ca + viewLeft * sa ) * p.size[1];
+					xyz[0] = pos - right + up;
+					xyz[1] = pos + right + up;
+					xyz[2] = pos - right - up;
+					xyz[3] = pos + right - up;
 					st[0].Set( s0, 0.0f );
 					st[1].Set( s1, 0.0f );
 					st[2].Set( s0, 1.0f );
