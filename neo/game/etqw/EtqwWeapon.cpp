@@ -446,12 +446,21 @@ void idWeapon::EtqwFire( void ) {
 
 	idVec3 muzzleOrg;
 	idMat3 muzzleAxis;
-	EtqwMuzzle( muzzleOrg, muzzleAxis );
-	const char *flash = spawnArgs.GetString( "fx_muzzle_flash" );
-	if ( flash[0] ) {
-		rvEffect *fx = gameLocal.PlayEffect( flash, muzzleOrg, muzzleAxis );
-		if ( fx && etqwMuzzleJoint != INVALID_JOINT ) {
-			fx->BindToJoint( this, etqwMuzzleJoint, false );
+	if ( Etqw_InterpolateViewPlayer() != owner || pm_thirdPerson.GetBool() ) {
+		if ( barrelJointWorld != INVALID_JOINT && GetGlobalJointTransform( false, barrelJointWorld, muzzleOrg, muzzleAxis ) ) {
+			rvEffect *fx = gameLocal.PlayEffect( spawnArgs.GetString( "fx_muzzle_flash_world" ), muzzleOrg, muzzleAxis );
+			if ( fx ) {
+				fx->BindToJoint( worldModel.GetEntity(), barrelJointWorld, true );
+			}
+		}
+	} else {
+		EtqwMuzzle( muzzleOrg, muzzleAxis );
+		const char *flash = spawnArgs.GetString( "fx_muzzle_flash" );
+		if ( flash[0] ) {
+			rvEffect *fx = gameLocal.PlayEffect( flash, muzzleOrg, muzzleAxis );
+			if ( fx && etqwMuzzleJoint != INVALID_JOINT ) {
+				fx->BindToJoint( this, etqwMuzzleJoint, false );
+			}
 		}
 	}
 

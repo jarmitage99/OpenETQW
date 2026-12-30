@@ -379,6 +379,7 @@ bool				Etqw_SnapshotInterpolated( const idEntity *ent );
 void				Etqw_InterpolateDraw( float fraction );
 void				Etqw_InterpolateViewAngles( bool valid, const float angles[3] );
 void				Etqw_InterpolateCorrected( void );
+idPlayer *				Etqw_InterpolateViewPlayer( void );
 const renderView_t *	Etqw_InterpolatedView( idPlayer *player, renderView_t &interpolated );
 
 #endif

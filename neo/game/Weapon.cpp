@@ -778,6 +778,17 @@ void idWeapon::InitWorldModel( const idDeclEntityDef *def ) {
 	const char *model = def->dict.GetString( "model_world" );
 	const char *attach = def->dict.GetString( "joint_attach" );
 
+	const idKeyValue *kv = ent->spawnArgs.MatchPrefix( "fx_" );
+	while ( kv ) {
+		ent->spawnArgs.Delete( kv->GetKey() );
+		kv = ent->spawnArgs.MatchPrefix( "fx_" );
+	}
+	kv = def->dict.MatchPrefix( "fx_" );
+	while ( kv ) {
+		ent->spawnArgs.Set( kv->GetKey(), kv->GetValue() );
+		kv = def->dict.MatchPrefix( "fx_", kv );
+	}
+
 	ent->SetSkin( NULL );
 	if ( model[0] && attach[0] ) {
 		ent->Show();

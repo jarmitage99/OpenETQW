@@ -347,7 +347,7 @@ static bool Etqw_InterpolateResolve( idEntity *ent, idVec3 &origin, idMat3 &axis
 	return state.drawMoving;
 }
 
-static idPlayer *Etqw_InterpolateViewPlayer( void ) {
+idPlayer *Etqw_InterpolateViewPlayer( void ) {
 	idPlayer *player = gameLocal.GetLocalPlayer();
 	if ( player != NULL && player->spectating ) {
 		idEntity *ent = gameLocal.entities[ player->spectator ];
